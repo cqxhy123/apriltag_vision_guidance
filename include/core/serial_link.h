@@ -1,0 +1,41 @@
+#pragma once
+
+#include <iostream>
+#include <cstdio>
+#include <cstring>
+#include <cstdint>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+struct SerialLink {
+#ifdef _WIN32
+    HANDLE h = INVALID_HANDLE_VALUE;
+
+    bool open(const char* port, int baud = 9600);
+    bool isOpen() const { return h != INVALID_HANDLE_VALUE; }
+    int  receive(char* buf, int max_len);
+    bool write(const uint8_t* data, int len);  // true = all bytes written
+    void close();
+    ~SerialLink() { close(); }
+
+    // Saved for reconnect
+    std::string last_port;
+    int         last_baud = 9600;
+    // Machine-readable reason of the last failed open(); empty on success.
+    // Codes: no_com / not_found / access_denied / in_use / open_failed / config_failed
+    std::string last_error;
+#else
+    bool open(const char*) { return false; }
+    bool isOpen() const { return false; }
+    int  receive(char*, int) { return 0; }
+    bool write(const uint8_t*, int) { return false; }
+    void close() {}
+    std::string last_port;
+    int         last_baud = 9600;
+    std::string last_error;
+#endif
+};
+
+bool open_serial_auto(SerialLink& sl, int baud = 9600);

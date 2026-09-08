@@ -1,0 +1,713 @@
+#include "detection_worker.h"
+
+#include <QImage>
+#include <QDateTime>
+
+#include <iostream>
+#include <filesystem>
+
+#include "calibration.h"
+#include "coordinate.h"
+
+namespace fs = std::filesystem;
+
+using namespace cv;
+
+// ─── Helper: serial failure reason (SerialLink codes → 中文) ─────────
+
+static std::string serialReasonZh(const std::string& code)
+{
+    if (code == "no_com")        return "未找到可用串口";
+    if (code == "not_found")     return "端口不存在";
+    if (code == "access_denied") return "端口被拒绝访问";
+    if (code == "in_use")        return "端口被占用";
+    if (code == "config_failed") return "串口参数配置失败";
+    if (code == "open_failed")   return "串口打开失败";
+    return "";
+}
+
+// ─── Helper: ROI computation ────────────────────────────────
+
+static cv::Rect compute_roi(const FusedPose& fused,
+                             const std::map<int, TagConfig>& cfgs,
+                             const cv::Mat& K,
+                             int img_w, int img_h, double margin)
+{
+    if (!fused.valid) return cv::Rect(0, 0, img_w, img_h);
+
+    std::vector<cv::Point2f> projected;
+    for (const auto& kv : cfgs) {
+        const TagConfig& cfg = kv.second;
+        cv::Mat p_pltf = (cv::Mat_<double>(4, 1) << cfg.x, cfg.y, cfg.z, 1.0);
+        cv::Mat p_cam = fused.T_pltf_in_cam * p_pltf;
+        double z = p_cam.at<double>(2);
+        if (z <= 0.01) continue;
+        double u = (K.at<double>(0,0) * p_cam.at<double>(0) +
+                    K.at<double>(0,2) * z) / z;
+        double v = (K.at<double>(1,1) * p_cam.at<double>(1) +
+                    K.at<double>(1,2) * z) / z;
+        if (u >= -50 && u < img_w + 50 && v >= -50 && v < img_h + 50)
+            projected.push_back(cv::Point2f((float)u, (float)v));
+    }
+
+    if (projected.size() < 2) return cv::Rect(0, 0, img_w, img_h);
+
+    cv::Rect bbox = cv::boundingRect(projected);
+    int pad_x = std::max(50, (int)(bbox.width  * margin));
+    int pad_y = std::max(50, (int)(bbox.height * margin));
+    bbox.x      -= pad_x;
+    bbox.y      -= pad_y;
+    bbox.width  += 2 * pad_x;
+    bbox.height += 2 * pad_y;
+
+    bbox.x = std::max(0, bbox.x);
+    bbox.y = std::max(0, bbox.y);
+    bbox.width  = std::min(img_w - bbox.x, bbox.width);
+    bbox.height = std::min(img_h - bbox.y, bbox.height);
+
+    if (bbox.width < 120 || bbox.height < 120)
+        return cv::Rect(0, 0, img_w, img_h);
+    if (bbox.area() > img_w * img_h * 0.85)
+        return cv::Rect(0, 0, img_w, img_h);
+
+    return bbox;
+}
+
+// ─── Constructor / Destructor ──────────────────────────────────────
+
+DetectionWorker::DetectionWorker(QObject* parent)
+    : QObject(parent)
+{
+}
+
+DetectionWorker::~DetectionWorker()
+{
+    cleanup();
+}
+
+// ─── Start / Stop ──────────────────────────────────────────────────
+
+void DetectionWorker::start(const DetectionConfig& config)
+{
+    // Synchronously stop any previous run (same thread — safe)
+    stop();
+
+    // Load calibration
+    if (config.calibrationFile.empty()) {
+        emit errorOccurred("未选择标定文件。\n\n"
+                           "请先进行摄像头标定。\n"
+                           "点击「摄像头」按钮后，系统会自动引导标定流程。");
+        return;
+    }
+    if (!load_calibration(config.calibrationFile, K_, D_)) {
+        emit errorOccurred(QString("Cannot load calibration: %1")
+            .arg(QString::fromStdString(config.calibrationFile)));
+        return;
+    }
+
+    if (K_.type() != CV_64F) K_.convertTo(K_, CV_64F);
+
+    tagConfigs_ = config.tagConfigs;
+    filterConfig_ = config.filterConfig;
+    isVideoMode_ = (config.mode == DetectionConfig::Video);
+
+    // Init AprilTag detector
+    tf_ = tag36h11_create();
+    if (!tf_) { emit errorOccurred("Failed to create tag family"); return; }
+    td_ = apriltag_detector_create();
+    if (!td_) { emit errorOccurred("Failed to create detector"); return; }
+    apriltag_detector_add_family(td_, tf_);
+    td_->quad_decimate = (float)config.quadDecimate;
+    td_->nthreads = config.nThreads;
+    td_->refine_edges = config.refineEdges;
+
+    // Find max tag size
+    maxTagSize_ = 0.01;  // overwritten by actual max from tag config
+    for (const auto& kv : tagConfigs_)
+        if (kv.second.tag_size > maxTagSize_) maxTagSize_ = kv.second.tag_size;
+
+    // Init multi-tag fusion + temporal filter
+    fusionPipeline_ = std::make_unique<FusionPipeline>(filterConfig_);
+    pidGuidance_.configure(filterConfig_.pid);
+    lastTarget_ = AttitudeTarget{};   // 重置保持目标
+    lastGuidanceMs_ = 0;
+
+    // Open capture
+    if (isVideoMode_) {
+        videoCapture_ = std::make_unique<cv::VideoCapture>(config.videoPath);
+        if (!videoCapture_->isOpened()) {
+            emit errorOccurred("Cannot open video file");
+            cleanup();
+            return;
+        }
+        videoFps_ = std::max(1.0, videoCapture_->get(cv::CAP_PROP_FPS));
+    } else {
+        captureThreadA_ = std::make_unique<CaptureThread>(config.cameraIndexA);
+        if (!captureThreadA_->is_opened()) {
+            emit errorOccurred("Cannot open camera A");
+            cleanup();
+            return;
+        }
+    }
+
+    // 采集源显示信息（含实际分辨率，供系统栏 CAM / 判断瓶颈）
+    camInfo_ = isVideoMode_ ? std::string("VIDEO") : ("CAM " + std::to_string(config.cameraIndexA));
+    {
+        const int w = isVideoMode_
+            ? (int)videoCapture_->get(cv::CAP_PROP_FRAME_WIDTH)
+            : captureThreadA_->get_width();
+        const int h = isVideoMode_
+            ? (int)videoCapture_->get(cv::CAP_PROP_FRAME_HEIGHT)
+            : captureThreadA_->get_height();
+        if (w > 0 && h > 0)
+            camInfo_ += " · " + std::to_string(w) + "×" + std::to_string(h);
+    }
+
+    // Init transmitter — only when user explicitly enables serial
+    serialPort_ = config.serialPort;
+    serialBaud_ = config.serialBaud;
+    enableSerial_ = config.enableSerial;
+    serialRetryAttempt_ = 0;
+    serialWasConnected_ = false;
+    if (enableSerial_) {
+        transmitter_ = new FixedRateTransmitter(20);
+        bool serialOk = false;
+        if (serialPort_ == "auto" || serialPort_.empty()) {
+            serialOk = transmitter_->open_auto(serialBaud_);
+        } else {
+            serialOk = transmitter_->open(serialPort_.c_str(), serialBaud_);
+        }
+        transmitter_->start();
+        if (!serialOk)
+            startSerialRetryTimer();   // rich failure state replaces one-shot modal
+    }
+
+    // Init CSV logger
+    if (config.enableCsv) {
+        // Cleanup: delete CSV files older than 30 days
+        std::string csvDir = config.csvOutputPath;
+        fs::create_directories(csvDir);
+        auto now = fs::file_time_type::clock::now();
+        for (const auto& entry : fs::directory_iterator(csvDir)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".csv")
+                continue;
+            auto ftime = fs::last_write_time(entry);
+            auto age = std::chrono::duration_cast<std::chrono::hours>(now - ftime).count();
+            if (age > 720) { // 30 days
+                fs::remove(entry.path());
+            }
+        }
+        QString csvName = QString("pose_log_%1.csv")
+            .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+        std::string csvPath = csvDir + "/" + csvName.toStdString();
+        if (!csvLogger_.open(csvPath))
+            std::cerr << "[CSV] Cannot open " << csvPath << std::endl;
+    }
+
+    // Init state
+    fusedPrev_ = FusedPose{};
+    fusedPrev_.valid = false;
+    roiFfCounter_ = 0;
+    frameId_ = 0;
+    subIdA_ = 0;
+    t0_ = std::chrono::steady_clock::now();
+    lastFpsTime_ = t0_;
+    frameCount_ = 0;
+    currentFps_ = 0.0;
+
+    currentStatus_.state = DetectionStatus::Idle;
+    if (enableSerial_ && transmitter_) {
+        if (transmitter_->isConnected()) {
+            currentStatus_.serialState = DetectionStatus::LinkConnected;
+            currentStatus_.serialConnected = true;
+            currentStatus_.serialPort = transmitter_->connectedPort();
+            currentStatus_.serialReason.clear();
+            currentStatus_.serialRetryAttempt = 0;
+            currentStatus_.serialRetrying = false;
+        } else {
+            currentStatus_.serialState = DetectionStatus::LinkFailed;
+            currentStatus_.serialConnected = false;
+            currentStatus_.serialPort = serialPort_;
+            currentStatus_.serialReason = serialReasonZh(transmitter_->lastError());
+            currentStatus_.serialRetryAttempt = 0;
+            currentStatus_.serialRetrying = true;
+        }
+    } else {
+        currentStatus_.serialState = DetectionStatus::LinkIdle;
+        currentStatus_.serialConnected = false;
+        currentStatus_.serialPort.clear();
+        currentStatus_.serialReason.clear();
+        currentStatus_.serialRetryAttempt = 0;
+        currentStatus_.serialRetrying = false;
+    }
+
+    // Start processing timer.
+    // Camera mode: 30 Hz (33 ms) is enough to match typical USB camera
+    // frame rates without burning CPU on empty polls.  Video mode uses
+    // the file's native frame rate (rounded up).
+    int interval = isVideoMode_ ? std::max(1, (int)(1000.0 / videoFps_)) : 33;
+    processTimer_ = new QTimer(this);
+    processTimer_->setTimerType(Qt::CoarseTimer);
+    connect(processTimer_, &QTimer::timeout, this, &DetectionWorker::processNextFrame);
+    processTimer_->start(interval);
+
+    running_ = true;
+}
+
+void DetectionWorker::stop()
+{
+    running_ = false;
+    if (processTimer_) {
+        processTimer_->stop();
+        // Explicitly disconnect all connections from this timer before deletion.
+        // This ensures no stale timeout signals can fire between deleteLater
+        // and actual deletion (though stop() should prevent this, it's a safety net).
+        processTimer_->disconnect();
+        processTimer_->deleteLater();
+        processTimer_ = nullptr;
+    }
+    cleanup();
+
+    currentStatus_.state = DetectionStatus::Idle;
+    currentStatus_.fps = 0.0;
+    currentStatus_.serialConnected = false;
+    currentStatus_.serialState = DetectionStatus::LinkIdle;
+    currentStatus_.serialReason.clear();
+    currentStatus_.serialRetryAttempt = 0;
+    currentStatus_.serialRetrying = false;
+    currentStatus_.txHz = 0;
+    emit statusChanged(currentStatus_);
+}
+
+// ─── Frame Processing ──────────────────────────────────────────────
+
+void DetectionWorker::processNextFrame()
+{
+    if (!running_) return;
+
+    // 1. Acquire frame
+    auto t1 = std::chrono::steady_clock::now();
+    if (isVideoMode_ && videoCapture_) {
+        if (!videoCapture_->read(frameA_) || frameA_.empty()) {
+            // Rewind
+            videoCapture_->set(cv::CAP_PROP_POS_FRAMES, 0);
+            frameId_ = 0;
+            t0_ = std::chrono::steady_clock::now();
+            return;
+        }
+    } else if (captureThreadA_) {
+        if (!captureThreadA_->read(frameA_, subIdA_, 1)) {
+            // No frame available this tick — try again next timer tick
+            return;
+        }
+    } else {
+        return;
+    }
+
+    // FPS tracking
+    frameCount_++;
+    auto now = std::chrono::steady_clock::now();
+    double elapsed = std::chrono::duration<double>(now - lastFpsTime_).count();
+    if (elapsed >= 1.0) {
+        currentFps_ = frameCount_ / elapsed;
+        frameCount_ = 0;
+        lastFpsTime_ = now;
+    }
+
+    // 2. Detection
+    frameId_++;
+
+    Mat gray;
+    cvtColor(frameA_, gray, COLOR_BGR2GRAY);
+
+    // ROI-based detection
+    cv::Rect roi(0, 0, gray.cols, gray.rows);
+    cv::Mat gray_detect = gray;
+    if (fusedPrev_.valid && !fusedPrev_.predicted && roiFfCounter_ > 0) {
+        roi = compute_roi(fusedPrev_, tagConfigs_, K_,
+                          gray.cols, gray.rows, filterConfig_.roi_margin);
+        gray_detect = gray(roi);
+        roiFfCounter_--;
+    } else {
+        roiFfCounter_ = filterConfig_.roi_full_frame_interval;
+    }
+
+    image_u8_t im = { gray_detect.cols, gray_detect.rows,
+                      (int)gray_detect.step, gray_detect.data };
+    zarray_t* dets = apriltag_detector_detect(td_, &im);
+    int nd = zarray_size(dets);
+
+    // Offset detections back to full-frame
+    if (roi.x != 0 || roi.y != 0) {
+        for (int i = 0; i < nd; i++) {
+            apriltag_detection_t* det;
+            zarray_get(dets, i, &det);
+            for (int j = 0; j < 4; j++) {
+                det->p[j][0] += roi.x;
+                det->p[j][1] += roi.y;
+            }
+            det->c[0] += roi.x;
+            det->c[1] += roi.y;
+        }
+    }
+
+    // 3. Pose estimation for each tag
+    std::vector<TagPose> poses = estimate_and_annotate_tags(
+        dets, gray, frameA_, tagConfigs_, K_, D_, filterConfig_.max_rpe);
+
+    // 4. Multi-tag spatial fusion + temporal filtering
+    FusedPose fused = fusionPipeline_->process(poses);
+    fusedPrev_ = fused;
+
+    // 融合位姿一次性分解（相机系 + FRD 平移），供 显示/CSV/制导/快照 共享
+    DecomposedPose dp;
+
+    if (fused.valid && fused.T_pltf_in_cam.rows == 4 && fused.T_pltf_in_cam.cols == 4 && fused.T_pltf_in_cam.type() == CV_64F) {
+
+        {
+            Mat Rf, tf;
+            decompose_4x4(fused.T_pltf_in_cam, Rf, tf);
+            Vec3d eu = rotationMatrixToEulerAngles(Rf);
+            dp.R = Rf;
+            dp.t_cam = Vec3d(tf.at<double>(0), tf.at<double>(1), tf.at<double>(2));
+            dp.q = mat_to_quat(Rf);
+            dp.euler_deg = Vec3d(eu[0]*180.0/CV_PI, eu[1]*180.0/CV_PI, eu[2]*180.0/CV_PI);
+            dp.pos_body = camera_to_body_frd(dp.t_cam);
+            dp.ok = true;
+        }
+
+        // 绘制平台中心点（用于 GUI 显示）—— 标注需相机系投影，保持用 fused 原矩阵
+        draw_platform_center(frameA_, fused, K_, D_, maxTagSize_ * 0.6);
+
+        // 视觉制导 PID → 目标姿态角（MSG_GUIDANCE_TARGET，13B，取代原 MSG_VISION 位置帧）
+        if (transmitter_ && enableSerial_ && filterConfig_.pid.enabled) {
+            int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0_).count();
+            double dt = (lastGuidanceMs_ > 0) ? (double)(nowMs - lastGuidanceMs_) / 1000.0
+                                              : 0.033;
+            lastGuidanceMs_ = nowMs;
+            if (dt <= 0.0) dt = 0.033;
+            if (dt > 0.25) dt = 0.25;
+
+            PidGuidance::Input in;
+            in.px = dp.pos_body(0);
+            in.py = dp.pos_body(1);
+            in.pz = dp.pos_body(2);
+            in.platform_yaw_deg = dp.euler_deg[2];   // 正对基准近似；yaw 通道默认 Kp=0
+            in.dt_s = dt;
+            in.valid = true;
+            in.predicted = fused.predicted;
+
+            PidGuidance::Output out = pidGuidance_.update(in);
+            lastTarget_.roll_deg  = out.roll_deg;
+            lastTarget_.pitch_deg = out.pitch_deg;
+            lastTarget_.yaw_deg   = out.yaw_deg;
+            lastTarget_.valid     = out.valid;
+            lastTarget_.predicted = out.predicted;
+            transmitter_->sendTarget(lastTarget_);
+        }
+
+        // CSV 日志
+        int64_t ts = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0_).count();
+
+        for (auto& tp : poses) {
+            Vec4d qi = mat_to_quat(tp.R_tag_in_cam);
+            Vec3d eui = rotationMatrixToEulerAngles(tp.R_tag_in_cam);
+
+            PoseData pd;
+            pd.timestamp_ms = ts;
+            pd.frame_id = frameId_;
+            pd.tag_id = tp.id;
+            pd.t = tp.tvec;
+            pd.q = qi;
+            pd.euler_deg = Vec3d(eui[0]*180/CV_PI, eui[1]*180/CV_PI, eui[2]*180/CV_PI);
+            pd.area_px = tp.area_px;
+            pd.fused_t = dp.t_cam;
+            pd.fused_q = dp.q;
+            pd.fused_euler_deg = dp.euler_deg;
+            pd.total_tags = fused.tag_count;
+            pd.total_area = fused.total_area;
+            pd.fused_distance = fused.distance;
+            csvLogger_.write(pd);
+        }
+    }
+
+    // 彻底丢失（无有效位姿）：保持上次目标角，仅清 valid 位告知飞控悬停保持
+    if (transmitter_ && enableSerial_ && filterConfig_.pid.enabled
+        && !fused.valid) {
+        lastTarget_.valid = false;
+        transmitter_->sendTarget(lastTarget_);
+    }
+
+    // Emit detection data snapshot for UI panels (3D scene / flight data page)
+    DetectionSnapshot snapForEmit = buildSnapshot(poses, fused, &dp);
+    emit detectionDataReady(snapForEmit);
+
+    // 5. Free detection results
+    apriltag_detections_destroy(dets);
+
+    // 6. Emit frame to GUI
+    QImage qimg = matToQImage(frameA_);
+    emit frameReady(qimg);
+
+    // 7. Update status
+    DetectionStatus s;
+    if (!fused.valid) {
+        s.state = DetectionStatus::Lost;
+    } else if (fused.predicted) {
+        s.state = DetectionStatus::Predicting;
+    } else {
+        s.state = DetectionStatus::OK;
+    }
+    s.fps = currentFps_;
+    s.camInfo = camInfo_;
+    s.distance = fused.valid ? fused.distance : 0.0;
+    s.tagCount = fused.tag_count;
+    s.tagTotal = (int)tagConfigs_.size();
+    s.tagMaxRpe = 0.0;
+    for (const auto& tp : poses)
+        if (tp.rpe > s.tagMaxRpe) s.tagMaxRpe = tp.rpe;
+    // 置信度: 基于标签总像素面积 / 参考面积, 0-100
+    s.confidence = (int)std::min(100.0, 100.0 * fused.total_area / filterConfig_.ref_area);
+    applyLinkState(s);   // fills serial* fields incl. drop/retry detection
+    {
+        QMutexLocker lk(&statusMutex_);
+        currentStatus_ = s;
+    }
+    emit statusChanged(s);
+
+    // 实时串口收发（跟随检测）：把最近一帧 TX hex + 自上次以来的 RX 原始字节发给 GUI
+    if (transmitter_ && enableSerial_) {
+        std::string tx, rx;
+        if (transmitter_->takeTraffic(tx, rx))
+            emit serialTraffic(QString::fromStdString(tx), QString::fromStdString(rx));
+    }
+}
+
+// ─── Snapshot ──────────────────────────────────────────────────────
+
+DetectionSnapshot DetectionWorker::buildSnapshot(
+    const std::vector<TagPose>& poses, const FusedPose& fused,
+    const DecomposedPose* dp) const
+{
+    DetectionSnapshot snap;
+    snap.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0_).count();
+    snap.tag_count = fused.tag_count;
+    snap.fps = currentFps_;
+    snap.fused_valid = fused.valid;
+    snap.fused_predicted = fused.predicted;
+    snap.fused_distance_m = fused.distance;
+    snap.fused_total_area_px = fused.total_area;
+
+    if (fused.valid && fused.T_pltf_in_cam.rows == 4 && fused.T_pltf_in_cam.cols == 4 && fused.T_pltf_in_cam.type() == CV_64F) {
+        cv::Mat R;
+        cv::Vec3d t, eu;
+        if (dp && dp->ok) {
+            R  = dp->R;
+            t  = dp->t_cam;
+            eu = dp->euler_deg;   // 已是度
+        } else {   // 兜底：未传入共享分解时自行分解（数值一致）
+            cv::Mat tr;
+            decompose_4x4(fused.T_pltf_in_cam, R, tr);
+            t = cv::Vec3d(tr.at<double>(0), tr.at<double>(1), tr.at<double>(2));
+            cv::Vec3d eur = rotationMatrixToEulerAngles(R);
+            eu = cv::Vec3d(eur[0]*180.0/CV_PI, eur[1]*180.0/CV_PI, eur[2]*180.0/CV_PI);
+        }
+        snap.fused_x_m = t[0];
+        snap.fused_y_m = t[1];
+        snap.fused_z_m = t[2];
+        snap.fused_roll_deg  = eu[0];
+        snap.fused_pitch_deg = eu[1];
+        snap.fused_yaw_deg   = eu[2];
+        // Raw R
+        snap.camR00=R.at<double>(0,0); snap.camR01=R.at<double>(0,1); snap.camR02=R.at<double>(0,2);
+        snap.camR10=R.at<double>(1,0); snap.camR11=R.at<double>(1,1); snap.camR12=R.at<double>(1,2);
+        snap.camR20=R.at<double>(2,0); snap.camR21=R.at<double>(2,1); snap.camR22=R.at<double>(2,2);
+    }
+
+    for (const auto& tp : poses) {
+        TagSnapshot ts;
+        ts.id = tp.id;
+        ts.area_px = tp.area_px;
+        ts.distance_m = cv::norm(tp.tvec);
+        ts.rpe = tp.rpe;
+        ts.x_m = tp.tvec[0];
+        ts.y_m = tp.tvec[1];
+        ts.z_m = tp.tvec[2];
+        cv::Vec3d eu = rotationMatrixToEulerAngles(tp.R_tag_in_cam);
+        ts.roll_deg  = eu[0] * 180.0 / CV_PI;
+        ts.pitch_deg = eu[1] * 180.0 / CV_PI;
+        ts.yaw_deg   = eu[2] * 180.0 / CV_PI;
+        snap.tags.push_back(ts);
+    }
+
+    return snap;
+}
+
+// ─── Filter Config Update ──────────────────────────────────────────
+
+void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
+{
+    filterConfig_ = fc;
+    if (fusionPipeline_) {
+        fusionPipeline_->updateConfig(fc);
+    }
+    pidGuidance_.configure(fc.pid);   // PID 参数热更新
+}
+
+// ─── Cleanup ───────────────────────────────────────────────────────
+
+void DetectionWorker::cleanup()
+{
+    if (serialRetryTimer_) {
+        serialRetryTimer_->stop();
+        serialRetryTimer_->disconnect();
+        delete serialRetryTimer_;
+        serialRetryTimer_ = nullptr;
+    }
+    serialRetryAttempt_ = 0;
+    serialWasConnected_ = false;
+    if (transmitter_) {
+        transmitter_->stop();
+        delete transmitter_;
+        transmitter_ = nullptr;
+    }
+    if (td_) { apriltag_detector_destroy(td_); td_ = nullptr; }
+    if (tf_) { tag36h11_destroy(tf_); tf_ = nullptr; }
+    fusionPipeline_.reset();
+    captureThreadA_.reset();
+    csvLogger_.close();
+}
+
+// ─── Serial auto-retry ─────────────────────────────────────────────
+
+void DetectionWorker::startSerialRetryTimer()
+{
+    if (!serialRetryTimer_) {
+        serialRetryTimer_ = new QTimer(this);
+        serialRetryTimer_->setTimerType(Qt::CoarseTimer);
+        serialRetryTimer_->setInterval(2000);
+        connect(serialRetryTimer_, &QTimer::timeout,
+                this, &DetectionWorker::onSerialRetryTimeout);
+    }
+    serialRetryAttempt_ = 0;
+    if (!serialRetryTimer_->isActive()) serialRetryTimer_->start();
+}
+
+void DetectionWorker::applyLinkState(DetectionStatus& s)
+{
+    const bool link = transmitter_ && transmitter_->isConnected();
+    if (!enableSerial_ || !transmitter_) {
+        serialWasConnected_ = false;
+        s.serialState = DetectionStatus::LinkIdle;
+        s.serialConnected = false;
+        s.serialReason.clear();
+        s.serialRetryAttempt = 0;
+        s.serialRetrying = false;
+        s.serialPort.clear();
+        s.txHz = 0;
+        return;
+    }
+    if (link) {
+        if (!serialWasConnected_) {          // edge: freshly (re)connected
+            serialRetryAttempt_ = 0;
+            if (serialRetryTimer_ && serialRetryTimer_->isActive())
+                serialRetryTimer_->stop();
+        }
+        serialWasConnected_ = true;
+        s.serialState = DetectionStatus::LinkConnected;
+        s.serialConnected = true;
+        s.serialReason.clear();
+        s.serialRetryAttempt = 0;
+        s.serialRetrying = false;
+        s.serialPort = transmitter_->connectedPort();
+        if (s.serialPort.empty()) s.serialPort = serialPort_;
+        s.txHz = 1000 / 20;
+        return;
+    }
+    // Not connected now.
+    if (serialWasConnected_) {               // edge: live drop → start retrying
+        serialWasConnected_ = false;
+        serialRetryAttempt_ = 0;
+        startSerialRetryTimer();
+        currentStatus_.serialState = DetectionStatus::LinkFailed;
+        currentStatus_.serialRetrying = true;
+        currentStatus_.serialReason = serialReasonZh(transmitter_->lastError());
+        if (currentStatus_.serialReason.empty())
+            currentStatus_.serialReason = "连接已断开，自动重连中";
+    }
+    s.serialConnected = false;
+    s.txHz = 0;
+    // Mirror the timer-driven state machine into the per-frame status.
+    s.serialState       = currentStatus_.serialState;
+    s.serialReason      = currentStatus_.serialReason;
+    s.serialRetryAttempt = currentStatus_.serialRetryAttempt;
+    s.serialRetrying    = serialRetryTimer_ && serialRetryTimer_->isActive();
+    if (s.serialPort.empty()) s.serialPort = serialPort_;
+}
+
+void DetectionWorker::onSerialRetryTimeout()
+{
+    if (!running_ || !transmitter_ || !enableSerial_) return;
+    // A concurrent internal write-loss reconnect may have already restored
+    // the link since the timer was armed — don't force a redundant reopen.
+    if (transmitter_->isConnected()) {
+        serialRetryAttempt_ = 0;
+        serialWasConnected_ = true;
+        if (serialRetryTimer_) serialRetryTimer_->stop();
+        return;
+    }
+    serialRetryAttempt_++;
+
+    // Publish "attempting" once before the (blocking) reopen below.
+    currentStatus_.serialState = DetectionStatus::LinkConnecting;
+    currentStatus_.serialConnected = false;
+    currentStatus_.serialRetrying = true;
+    currentStatus_.serialRetryAttempt = serialRetryAttempt_;
+    currentStatus_.serialReason = "正在尝试重新连接…";
+    currentStatus_.txHz = 0;
+    emit statusChanged(currentStatus_);
+
+    const bool ok = (serialPort_ == "auto" || serialPort_.empty())
+                        ? transmitter_->open_auto(serialBaud_)
+                        : transmitter_->open(serialPort_.c_str(), serialBaud_);
+    if (ok) {
+        serialRetryAttempt_ = 0;
+        serialWasConnected_ = true;
+        if (serialRetryTimer_) serialRetryTimer_->stop();
+        currentStatus_.serialState = DetectionStatus::LinkConnected;
+        currentStatus_.serialConnected = true;
+        currentStatus_.serialRetrying = false;
+        currentStatus_.serialReason.clear();
+        currentStatus_.serialPort = transmitter_->connectedPort();
+        if (currentStatus_.serialPort.empty())
+            currentStatus_.serialPort = serialPort_;
+        currentStatus_.txHz = 1000 / 20;
+    } else {
+        currentStatus_.serialState = DetectionStatus::LinkFailed;
+        currentStatus_.serialConnected = false;
+        currentStatus_.serialRetrying = true;
+        currentStatus_.serialRetryAttempt = serialRetryAttempt_;
+        currentStatus_.serialReason = serialReasonZh(transmitter_->lastError());
+        if (currentStatus_.serialReason.empty())
+            currentStatus_.serialReason = "串口打开失败";
+        currentStatus_.txHz = 0;
+    }
+    emit statusChanged(currentStatus_);
+}
+
+// ─── QImage Conversion ─────────────────────────────────────────────
+
+QImage DetectionWorker::matToQImage(const cv::Mat& mat)
+{
+    if (mat.type() == CV_8UC3) {
+        return QImage(mat.data, mat.cols, mat.rows, mat.step,
+                      QImage::Format_BGR888).copy();
+    } else if (mat.type() == CV_8UC1) {
+        return QImage(mat.data, mat.cols, mat.rows, mat.step,
+                      QImage::Format_Grayscale8).copy();
+    }
+    return QImage();
+}

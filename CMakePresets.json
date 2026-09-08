@@ -1,0 +1,29 @@
+{
+    "version": 9,
+    "configurePresets": [
+        {
+            "name": "windows-x64-release",
+            "displayName": "Windows x64 Release (machine paths live in CMakeUserPresets -local)",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "windows-x64-debug",
+            "displayName": "Windows x64 Debug (machine paths live in CMakeUserPresets -local)",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "win-release",
+            "configurePreset": "windows-x64-release"
+        },
+        {
+            "name": "win-debug",
+            "configurePreset": "windows-x64-debug"
+        }
+    ]
+}

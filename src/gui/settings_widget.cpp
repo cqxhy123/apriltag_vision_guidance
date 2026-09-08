@@ -1,0 +1,430 @@
+#include "settings_widget.h"
+
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QScrollArea>
+#include <QHash>
+
+// ─── Helpers ─────────────────────────────────────────────────────────────
+
+static QDoubleSpinBox* makeDouble(QWidget* parent, double val,
+                                   double lo, double hi, double step, int dec = 2)
+{
+    auto* sb = new QDoubleSpinBox(parent);
+    sb->setRange(lo, hi);
+    sb->setSingleStep(step);
+    sb->setDecimals(dec);
+    sb->setValue(val);
+    sb->setMinimumWidth(100);
+    return sb;
+}
+
+static QSpinBox* makeInt(QWidget* parent, int val, int lo, int hi, int step = 1)
+{
+    auto* sb = new QSpinBox(parent);
+    sb->setRange(lo, hi);
+    sb->setSingleStep(step);
+    sb->setValue(val);
+    sb->setMinimumWidth(90);
+    return sb;
+}
+
+// 参数含义 tooltip（与 config/filter_config.txt 注释保持一致）
+static const char* paramTip(const QString& key)
+{
+    static const QHash<QString, const char*> tips = {
+        {"alpha_min",   "EWMA 平滑系数下限 (0~1)。置信度低时偏向此值——更平滑、抗抖动。"},
+        {"alpha_max",   "EWMA 平滑系数上限 (0~1)。置信度高时接近此值——响应更快。"},
+        {"ref_area",    "置信度归一化参考面积(px)。置信度 = min(1, 标签总面积/ref_area)。越大越保守。"},
+        {"reset_n",     "连续丢失多少帧后触发滤波器暖启动复位。"},
+        {"warmup_n",    "重新捕获后 alpha 渐升(恢复到正常平滑)所需帧数。"},
+        {"max_rpe",     "重投影误差阈值(px)。误差超过此值的标签被拒绝参与融合。"},
+        {"roi_margin",  "ROI 边距(标签包围盒倍数, 0~1)。越大越安全但检测越慢；代码内强制 ≥50px。"},
+        {"roi_ff_interval", "每 N 帧强制全图检测一次，防止 ROI 漂移导致平台丢失。"},
+        {"quad_decimate",   "AprilTag 降采样倍数。2 = 半分辨率；越大越快，但远距离精度下降。"},
+        {"nthreads",        "AprilTag 检测并行线程数。"},
+        {"refine_edges",    "是否细化标签边缘解算精度（OFF 更快）。"},
+        {"pid_enabled",  "总开关：勾选后检测运行时下行目标姿态角帧(MSG_GUIDANCE_TARGET, 13B)。"},
+        {"pid_standoff", "期望悬停距离 D(m)：pitch 通道误差 = px − D，维持相机离竖直板 D 米。"},
+        {"pid_deadband", "位置误差死区(m)：误差小于此值输出归零，中心附近防抖、容忍小幅误差。"},
+        {"pid_roll_kp",  "横滚通道 Kp(deg/m)：由 平台右向偏移 py → 目标横滚。方向反则取负。"},
+        {"pid_roll_ki",  "横滚通道 Ki(deg/(m·s))，消除稳态横向偏差。"},
+        {"pid_roll_kd",  "横滚通道 Kd(deg/(m/s))，抑制抖动。"},
+        {"pid_roll_lim", "横滚通道输出目标角限幅(°)。"},
+        {"pid_pitch_kp", "俯仰通道 Kp(deg/m)：由 距离误差 px−D → 目标俯仰。方向反则取负。"},
+        {"pid_pitch_ki", "俯仰通道 Ki(deg/(m·s))。"},
+        {"pid_pitch_kd", "俯仰通道 Kd(deg/(m/s))。"},
+        {"pid_pitch_lim","俯仰通道输出目标角限幅(°)。"},
+        {"pid_yaw_kp",   "偏航通道 Kp(deg/°)：由 平台相对偏航 → 目标偏航(对正机头)。默认 0=停用，按现场基准标定后启用；方向反则取负。"},
+        {"pid_yaw_ki",   "偏航通道 Ki(deg/(°·s))。"},
+        {"pid_yaw_kd",   "偏航通道 Kd(deg/(°/s))。"},
+        {"pid_yaw_lim",  "偏航通道输出目标角限幅(°)。"},
+    };
+    auto it = tips.constFind(key);
+    return it != tips.cend() ? it.value() : "";
+}
+
+// ─── Construction ────────────────────────────────────────────────────────
+
+SettingsWidget::SettingsWidget(const FilterConfig& factoryFilter,
+                               double  factoryDecimate, int factoryThreads, int factoryEdges,
+                               QWidget* parent)
+    : QWidget(parent),
+      factoryFilter_(factoryFilter),   // current config file values = factory baseline
+      factoryDecimate_(factoryDecimate),
+      factoryThreads_(factoryThreads),
+      factoryEdges_(factoryEdges),
+      workFilter_(factoryFilter),
+      workDecimate_(factoryDecimate),
+      workThreads_(factoryThreads),
+      workEdges_(factoryEdges)
+{
+    buildUi();
+}
+
+// ─── UI construction ─────────────────────────────────────────────────────
+
+void SettingsWidget::buildUi()
+{
+    auto* root = new QVBoxLayout(this);
+    root->setSpacing(12);
+    root->setContentsMargins(16, 12, 16, 12);
+
+    // ── Warning banner (visible only when detecting) ──────────────────
+    warningLabel_ = new QLabel(
+        "⚠ 检测运行中：滤波/检测参数只读；PID 参数可改，点「应用」即时热更。");
+    warningLabel_->setWordWrap(true);
+    warningLabel_->setObjectName("bannerWarn");
+    warningLabel_->setVisible(false);
+    root->addWidget(warningLabel_);
+
+    auto* infoLabel = new QLabel(
+        "说明：改动须点「应用」才生效。PID 运行中即可热更；滤波/检测运行中只读，"
+        "开始检测时生效。未点应用直接开始检测，会回退到上次应用的值。");
+    infoLabel->setWordWrap(true);
+    infoLabel->setObjectName("bannerInfo");
+    root->addWidget(infoLabel);
+
+    // ── Scroll area ───────────────────────────────────────────────────
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet("QScrollArea { background: transparent; border: none; }");
+
+    auto* formWidget = new QWidget(scroll);
+    auto* formLayout = new QVBoxLayout(formWidget);
+    formLayout->setContentsMargins(0, 0, 0, 0);
+    formLayout->setSpacing(16);
+
+    // 左列（滤波 + 检测 上下排）与右列（PID）等高并排
+    auto* leftLay = new QVBoxLayout;
+    leftLay->setSpacing(16);
+
+    // ── Helper: group box with form rows ──────────────────────────────
+    auto addGroup = [&](const QString& title,
+                        std::initializer_list<std::pair<QString, QWidget*>> rows) {
+        auto* grp = new QGroupBox(title, formWidget);
+        auto* lay  = new QFormLayout(grp);
+        lay->setSpacing(6);
+        lay->setContentsMargins(10, 14, 10, 10);
+        for (auto& r : rows) {
+            lay->addRow(r.first + ":", r.second);
+            const QString tip = QString::fromUtf8(paramTip(r.first));
+            if (tip.isEmpty()) continue;
+            if (auto* lbl = lay->labelForField(r.second))
+                lbl->setToolTip(tip);
+            r.second->setToolTip(tip);
+        }
+        leftLay->addWidget(grp);
+    };
+
+    // ═══ Filter ───────────────────────────────────────────────────────
+    alphaMin_  = makeDouble(formWidget, workFilter_.alpha_min,  0.0, 1.0, 0.01, 3);
+    alphaMax_  = makeDouble(formWidget, workFilter_.alpha_max,  0.0, 1.0, 0.01, 3);
+    refArea_   = makeDouble(formWidget, workFilter_.ref_area,   0.0, 100000.0, 100.0, 1);
+    resetN_    = makeInt   (formWidget, workFilter_.reset_n,    1, 100);
+    warmupN_   = makeInt   (formWidget, workFilter_.warmup_n,   1, 100);
+    maxRpe_    = makeDouble(formWidget, workFilter_.max_rpe,    0.1, 20.0, 0.1, 2);
+    roiMargin_ = makeDouble(formWidget, workFilter_.roi_margin, 0.0, 1.0, 0.05, 2);
+    roiFF_     = makeInt   (formWidget, workFilter_.roi_full_frame_interval, 1, 1000);
+
+    addGroup("滤波参数", {
+        {"alpha_min",  alphaMin_},
+        {"alpha_max",  alphaMax_},
+        {"ref_area",   refArea_},
+        {"reset_n",    resetN_},
+        {"warmup_n",   warmupN_},
+        {"max_rpe",    maxRpe_},
+        {"roi_margin", roiMargin_},
+        {"roi_ff_interval", roiFF_},
+    });
+
+    // ═══ Detection ────────────────────────────────────────────────────
+    quadDec_  = makeDouble(formWidget, workDecimate_, 0.5, 4.0, 0.5, 1);
+    nThreads_ = makeInt   (formWidget, workThreads_, 1, 16);
+
+    refineEdges_ = new QComboBox(formWidget);
+    refineEdges_->addItems({"OFF", "ON"});
+    refineEdges_->setCurrentIndex(workEdges_);
+    refineEdges_->setMinimumWidth(90);
+
+    addGroup("检测参数", {
+        {"quad_decimate", quadDec_},
+        {"nthreads",      nThreads_},
+        {"refine_edges",  refineEdges_},
+    });
+
+    // ═══ PID · 视觉制导（目标姿态角，可运行中热更）═══════════════════════
+    auto* pidGrp = new QGroupBox("PID · 目标姿态角（视觉制导）", formWidget);
+    auto* pidLay = new QVBoxLayout(pidGrp);
+    pidLay->setSpacing(6);
+    pidLay->setContentsMargins(10, 14, 10, 10);
+
+    pidEnable_ = new QCheckBox("启用 PID 下行");
+    pidEnable_->setToolTip(QString::fromUtf8(paramTip("pid_enabled")));
+
+    auto* meta = new QHBoxLayout;
+    meta->addWidget(pidEnable_);
+    meta->addStretch();
+    pidLay->addLayout(meta);
+
+    // 提示语常亮，随勾选切换：未启用时说明为何要开（而非展示映射）
+    pidHint_ = new QLabel;
+    pidHint_->setObjectName("hintText");
+    pidHint_->setWordWrap(true);
+    pidLay->addWidget(pidHint_);
+
+    // 参数主体容器：pid_enabled 不勾时整体灰化，避免误以为改了会生效
+    pidBody_ = new QWidget(pidGrp);
+    auto* pidBodyLay = new QVBoxLayout(pidBody_);
+    pidBodyLay->setSpacing(6);
+    pidBodyLay->setContentsMargins(0, 0, 0, 0);
+
+    // 行 label + 编辑框 tooltip（key 驱动，与 config 键一致）
+    auto pidRow = [&](QFormLayout* f, const QString& key, QWidget* w) {
+        f->addRow(key + ":", w);
+        const QString tip = QString::fromUtf8(paramTip(key));
+        if (tip.isEmpty()) return;
+        if (auto* lbl = f->labelForField(w)) lbl->setToolTip(tip);
+        w->setToolTip(tip);
+    };
+
+    pidStandoff_ = makeDouble(pidBody_, workFilter_.pid.standoff_m, 0.2, 20.0, 0.1, 2);
+    pidDeadband_ = makeDouble(pidBody_, workFilter_.pid.deadband_m, 0.0, 0.5, 0.01, 3);
+    auto* posForm = new QFormLayout;
+    posForm->setSpacing(6);
+    pidRow(posForm, "pid_standoff", pidStandoff_);
+    pidRow(posForm, "pid_deadband", pidDeadband_);
+    pidBodyLay->addLayout(posForm);
+
+    auto channelGroup = [&](const QString& title,
+                            const QString& kpKey, QDoubleSpinBox*& kp,
+                            const QString& kiKey, QDoubleSpinBox*& ki,
+                            const QString& kdKey, QDoubleSpinBox*& kd,
+                            const QString& limKey, QDoubleSpinBox*& lim) {
+        auto* g = new QGroupBox(title);
+        auto* f = new QFormLayout(g);
+        f->setSpacing(4);
+        f->setContentsMargins(8, 14, 8, 8);
+        kp  = makeDouble(g, 0.0, -60.0, 60.0, 0.5, 3);
+        ki  = makeDouble(g, 0.0, 0.0, 20.0, 0.05, 3);
+        kd  = makeDouble(g, 0.0, 0.0, 20.0, 0.1, 3);
+        lim = makeDouble(g, 45.0, 1.0, 90.0, 1.0, 1);
+        // 右列较窄：PID 数值框收窄，三通道并排才放得下
+        for (QDoubleSpinBox* s : {kp, ki, kd, lim}) s->setMinimumWidth(70);
+        pidRow(f, kpKey,  kp);  pidRow(f, kiKey,  ki);
+        pidRow(f, kdKey,  kd);  pidRow(f, limKey, lim);
+        return g;
+    };
+
+    auto* hc = new QHBoxLayout;
+    hc->setSpacing(8);
+    hc->addWidget(channelGroup("横滚 roll",
+        "pid_roll_kp", rollKp_, "pid_roll_ki", rollKi_,
+        "pid_roll_kd", rollKd_, "pid_roll_lim", rollLim_), 1);
+    hc->addWidget(channelGroup("俯仰 pitch",
+        "pid_pitch_kp", pitchKp_, "pid_pitch_ki", pitchKi_,
+        "pid_pitch_kd", pitchKd_, "pid_pitch_lim", pitchLim_), 1);
+    hc->addWidget(channelGroup("偏航 yaw",
+        "pid_yaw_kp", yawKp_, "pid_yaw_ki", yawKi_,
+        "pid_yaw_kd", yawKd_, "pid_yaw_lim", yawLim_), 1);
+    pidBodyLay->addLayout(hc);
+    pidLay->addWidget(pidBody_);
+    pidLay->addStretch();   // PID 组框内纵向撑满，与左列等高
+
+    connect(pidEnable_, &QCheckBox::toggled,
+            this, &SettingsWidget::updatePidEnabledState);
+    updatePidEnabledState();   // 初始（未勾选默认灰化 + 未启用提示）
+
+    // 左右分栏：左 = 滤波+检测（上下），右 = PID；两列等高、同起
+    leftLay->addStretch();   // 左列内容置顶，底部留白吸收等高余量
+    auto* pidCol = new QVBoxLayout;
+    pidCol->addWidget(pidGrp, 1);   // PID 组框拉伸至与左列同高
+
+    auto* hRow = new QHBoxLayout;
+    hRow->setSpacing(16);
+    hRow->addLayout(leftLay, 1);
+    hRow->addLayout(pidCol, 1);
+    formLayout->addLayout(hRow);
+
+    scroll->setWidget(formWidget);
+    root->addWidget(scroll, 1);
+
+    // ── Bottom buttons (Apply emits applied(); Restore only resets UI) ─
+    auto* btnRow = new QHBoxLayout;
+    btnRow->setSpacing(10);
+
+    restoreBtn_ = new QPushButton("恢复默认");
+    restoreBtn_->setToolTip("将各输入框恢复出厂默认值（仍须点「应用」才生效）");
+    connect(restoreBtn_, &QPushButton::clicked, this, &SettingsWidget::onRestoreDefaults);
+
+    applyBtn_ = new QPushButton("应用");
+    applyBtn_->setObjectName("applyButton");
+    applyBtn_->setToolTip("保存并生效：滤波/PID 立即热更（运行中 PID 也可），检测参数下次开始检测生效");
+    connect(applyBtn_, &QPushButton::clicked, this, &SettingsWidget::onApply);
+
+    btnRow->addWidget(restoreBtn_);
+    btnRow->addStretch();
+    btnRow->addWidget(applyBtn_);
+    root->addLayout(btnRow);
+}
+
+// ─── Lock ────────────────────────────────────────────────────────────────
+
+void SettingsWidget::setDetecting(bool detecting)
+{
+    if (detecting_ == detecting) return;
+    detecting_ = detecting;
+    warningLabel_->setVisible(detecting);
+    applyLock();
+}
+
+void SettingsWidget::applyLock()
+{
+    QList<QWidget*> editors = {
+        alphaMin_, alphaMax_, refArea_, resetN_, warmupN_, maxRpe_,
+        roiMargin_, roiFF_, quadDec_, nThreads_, refineEdges_
+    };
+    for (auto* w : editors)
+        if (w) w->setEnabled(!detecting_);
+    // PID 组不在 editors 内 → 运行中仍可编辑。
+    // 主「应用」始终可用：空闲全量生效；运行中把 PID(+滤波) 热更进 worker。
+    if (applyBtn_)    applyBtn_->setEnabled(true);
+    if (restoreBtn_)  restoreBtn_->setEnabled(!detecting_);
+}
+
+// ─── Value sync ──────────────────────────────────────────────────────────
+
+void SettingsWidget::setValues(const FilterConfig& filter, double decimate,
+                               int threads, int edges)
+{
+    workFilter_ = filter;
+    workDecimate_ = decimate;
+    workThreads_ = threads;
+    workEdges_ = edges;
+    wireUiFromWork();
+}
+
+void SettingsWidget::wireToDefaults()
+{
+    alphaMin_ ->setValue(factoryFilter_.alpha_min);
+    alphaMax_ ->setValue(factoryFilter_.alpha_max);
+    refArea_  ->setValue(factoryFilter_.ref_area);
+    resetN_   ->setValue(factoryFilter_.reset_n);
+    warmupN_  ->setValue(factoryFilter_.warmup_n);
+    maxRpe_   ->setValue(factoryFilter_.max_rpe);
+    roiMargin_->setValue(factoryFilter_.roi_margin);
+    roiFF_    ->setValue(factoryFilter_.roi_full_frame_interval);
+    quadDec_  ->setValue(factoryDecimate_);
+    nThreads_ ->setValue(factoryThreads_);
+    refineEdges_->setCurrentIndex(factoryEdges_);
+    pidToUi(factoryFilter_.pid);
+}
+
+void SettingsWidget::wireUiFromWork()
+{
+    alphaMin_ ->setValue(workFilter_.alpha_min);
+    alphaMax_ ->setValue(workFilter_.alpha_max);
+    refArea_  ->setValue(workFilter_.ref_area);
+    resetN_   ->setValue(workFilter_.reset_n);
+    warmupN_  ->setValue(workFilter_.warmup_n);
+    maxRpe_   ->setValue(workFilter_.max_rpe);
+    roiMargin_->setValue(workFilter_.roi_margin);
+    roiFF_    ->setValue(workFilter_.roi_full_frame_interval);
+    quadDec_  ->setValue(workDecimate_);
+    nThreads_ ->setValue(workThreads_);
+    refineEdges_->setCurrentIndex(workEdges_);
+    pidToUi(workFilter_.pid);
+}
+
+void SettingsWidget::wireUiToWork()
+{
+    workFilter_.alpha_min  = alphaMin_->value();
+    workFilter_.alpha_max  = alphaMax_->value();
+    workFilter_.ref_area   = refArea_->value();
+    workFilter_.reset_n    = resetN_->value();
+    workFilter_.warmup_n   = warmupN_->value();
+    workFilter_.max_rpe    = maxRpe_->value();
+    workFilter_.roi_margin = roiMargin_->value();
+    workFilter_.roi_full_frame_interval = roiFF_->value();
+
+    workDecimate_ = quadDec_->value();
+    workThreads_  = nThreads_->value();
+    workEdges_    = refineEdges_->currentIndex();
+    pidFromUi(workFilter_.pid);
+}
+
+void SettingsWidget::pidToUi(const PidConfig& p)
+{
+    pidEnable_->setChecked(p.enabled);
+    pidStandoff_->setValue(p.standoff_m);
+    pidDeadband_->setValue(p.deadband_m);
+    rollKp_->setValue(p.roll.kp);  rollKi_->setValue(p.roll.ki);
+    rollKd_->setValue(p.roll.kd);  rollLim_->setValue(p.roll.out_limit_deg);
+    pitchKp_->setValue(p.pitch.kp); pitchKi_->setValue(p.pitch.ki);
+    pitchKd_->setValue(p.pitch.kd); pitchLim_->setValue(p.pitch.out_limit_deg);
+    yawKp_->setValue(p.yaw.kp);    yawKi_->setValue(p.yaw.ki);
+    yawKd_->setValue(p.yaw.kd);    yawLim_->setValue(p.yaw.out_limit_deg);
+}
+
+void SettingsWidget::pidFromUi(PidConfig& p)
+{
+    p.enabled = pidEnable_->isChecked();
+    p.standoff_m = pidStandoff_->value();
+    p.deadband_m = pidDeadband_->value();
+    p.roll.kp = rollKp_->value();  p.roll.ki = rollKi_->value();
+    p.roll.kd = rollKd_->value();  p.roll.out_limit_deg = rollLim_->value();
+    p.pitch.kp = pitchKp_->value(); p.pitch.ki = pitchKi_->value();
+    p.pitch.kd = pitchKd_->value(); p.pitch.out_limit_deg = pitchLim_->value();
+    p.yaw.kp = yawKp_->value();    p.yaw.ki = yawKi_->value();
+    p.yaw.kd = yawKd_->value();    p.yaw.out_limit_deg = yawLim_->value();
+}
+
+void SettingsWidget::onApply()
+{
+    wireUiToWork();
+    emit applied();
+}
+
+void SettingsWidget::onRestoreDefaults()
+{
+    wireToDefaults();
+}
+
+void SettingsWidget::updatePidEnabledState()
+{
+    const bool on = pidEnable_ && pidEnable_->isChecked();
+    if (pidBody_) pidBody_->setEnabled(on);   // 未勾选 → 参数区灰化
+    if (pidHint_) {
+        pidHint_->setText(on
+            ? QString::fromUtf8(
+                "映射：俯仰 ← (px − D) 保持距离 · 横滚 ← py 对中 · 偏航默认停用(Kp=0)。\n"
+                "竖直板正对约定，符号反了翻 Kp 负号即可。运行中点「应用」即可热更 PID；\n"
+                "未点应用直接开始检测时，将沿用上次应用的值。")
+            : QString::fromUtf8(
+                "PID 未启用：不会下行目标姿态角，下面参数不参与。\n"
+                "需勾选此项 + 串口「发送」都开，检测时才下发 MSG_GUIDANCE_TARGET (13B)。"));
+    }
+}

@@ -1,0 +1,100 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+AprilTag visual pose-estimation system for the BUAA water-surface VTOL (dual-nozzle) landing-guidance project. A C++20 Qt 6 GUI application (`apriltag_vision_guidance`) that detects an AprilTag array, estimates 6-DoF pose via EPnP, fuses multi-tag measurements through an EWMA temporal filter, and downlinks the result to an STM32 flight controller over serial. Windows/MSVC only.
+
+Source comments, the README, and config files are written in Chinese.
+
+## Build & Run
+
+Requires Qt 6.8.2, OpenCV ≥ 4.5, and the AprilTag3 C library. Machine-specific dependency paths live **only** in `CMakeUserPresets.json` (git-ignored) under the `-local` presets; the shared `CMakePresets.json` holds no machine paths. Configure from a Visual Studio developer prompt (the packaging step reads `VCToolsRedistDir` env).
+
+```bash
+# Configure + build using the local (machine) presets; binary dir is build_qt
+cmake --preset windows-x64-release-local
+cmake --build --preset win-release-local
+
+# ...or the manual form (also what CI/docs assume, output dir build_qt)
+cmake -B build_qt -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR=<...> -DAPRILTAG3_ROOT=<...>
+cmake --build build_qt --config Release
+
+# Run (post-build auto-copies config/ + calibration/ next to the exe)
+build_qt/Release/apriltag_vision_guidance.exe          # Debug view (default)
+build_qt/Release/apriltag_vision_guidance.exe --flight # Flight monitor directly
+# ...or switch views in-app: Ctrl+1 / the system-bar "飞行模式" button.
+
+# Build & run the core test suite
+cmake --build build_qt --config Release --target agv_core_tests
+ctest --test-dir build_qt -C Release -R agv_core_tests --output-on-failure
+
+# Package installer / portable dir (needs Inno Setup 6)
+scripts/package.bat
+```
+
+`build_qt/` and `core/build_core/` are git-ignored build outputs; do not edit files there. Tests are toggled off project-wide with `-DBUILD_TESTING=OFF`.
+
+## Architecture
+
+Code is split by dependency boundary into two directories that mirror each other in `include/` and `src/`:
+
+- **`core/`** (`include/core`, `src/core`) — builds **`agv_core`**, a Qt-free static library (OpenCV + AprilTag3 only), added via `add_subdirectory(core)` in the top-level `CMakeLists.txt`. Its install rules only run when built standalone (`PROJECT_IS_TOP_LEVEL`). Core sources are *not* duplicated anywhere else.
+- **GUI** (`include/gui`, `src/gui`) — the Qt-dependent app target `apriltag_vision_guidance` (built with `qt_add_executable`), linking `agv_core`; OpenCV/AprilTag3 reach it transitively.
+
+`tests/` links `agv_core` and covers only core logic (no Qt, no external framework — tiny macros in `tests/test_framework.h`).
+
+Key layers:
+- **Core:** `config` (file parsing), `calibration`, `tag_detector` (AprilTag → EPnP → RPE), `fusion` + `fusion_pipeline` (area-weighted multi-tag fusion, MAD outlier rejection, EWMA filter with adaptive α, velocity estimation, dropout prediction), `pid_guidance` (per-axis 位置→目标姿态角 PID), `quaternion` (quat↔Euler↔matrix), `capture_thread` (threaded `cv::VideoCapture`), `transmit_thread` (fixed-rate serial TX), `serial_link` (Win32 serial), `csv_logger`, `visualization` (OpenCV drawing), `vision_protocol`/`coordinate` (header-only).
+- **GUI:** `main_window` (two pages in a `QStackedWidget`: Debug | Flight;
+  the Debug page is a left rail `标定/参数/串口` + tool pages + an
+  always-visible bottom PIP strip (live camera + 3D); the Flight page is a
+  rail `实时监控/数据显示` + stack — monitor = big 3D + camera PiP overlay,
+  data = FlightView cards + serial panel), `detection_worker` (owns the
+  per-frame detection loop), `flight_view` (status pill + channel cards,
+  reused as the data-page left column), `monitor_page` (flight monitor host),
+  `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`/`settings_dialog`
+  (嵌入式参数页 + 模态对话框薄壳，entry: 调试 rail「参数」页 / 飞行 rail「参数」弹窗),
+  `calibration_wizard_widget`/`calibration_dialog` (嵌入式标定页 + 模态薄壳),
+  `serial_panel` (串口面板 — 调试「串口」页 & 飞行「数据显示」右侧; 仅跟随检测
+  follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示),
+  `theme`. `charts_widget` was removed (no Qt6::Charts).
+
+**Data flow:** camera/video → `CaptureThread` → `DetectionWorker` (QTimer-driven) → AprilTag detect → EPnP pose → `FusionPipeline` (fuse + EWMA) → CSV log + 制导 PID (`pid_guidance`) → `FixedRateTransmitter` (MSG_GUIDANCE_TARGET downlink).
+
+**Threading model:** `DetectionWorker` is a `QObject` moved to a `QThread`; cross-thread signals carry `DetectionSnapshot`/`TagSnapshot`/`DetectionConfig`/`FilterConfig`/`DetectionStatus` (registered in `src/gui/main_qt.cpp`). `FixedRateTransmitter` runs its own `std::thread`; `CaptureThread` wraps `cv::VideoCapture` in its own thread. Serial-monitor
+data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
+(hex) and raw RX bytes; `DetectionWorker` polls it each frame and emits
+`serialTraffic`, consumed by the debug `SerialPanel` (follow mode).
+
+**Coordinate frames** (`include/core/coordinate.h`): platform/wall, camera/OpenCV, and body FRD/STM32. `camera_to_body_frd()` permutes a camera vector `(X,Y,Z)=(right,down,forward)` to body `(forward,right,down)` via `(Z,X,Y)`. The camera is assumed forward-facing and upright.
+
+**Communication** (`include/core/vision_protocol.h`): PC→STM32 `MSG_GUIDANCE_TARGET` frame, fixed 13 bytes — `0xAA55` sync, `msg_id=0x02`, length, roll/pitch/yaw target int16 ×100 (°), flags (bit0=valid, bit1=predicted), CRC-16/CCITT over offsets 2..10. 制导输入为平台相对机体位置(竖直标签板 FRD)；pitch←(px−D)、roll←py、yaw 默认 Kp=0。`pid_guidance.h` 提供每通道 PID(积分抗饱和 + 死区 + 输出限幅)，配置在 `FilterConfig::pid`(`config/filter_config.txt`)，参数页可运行中热更。旧 41B `MSG_VISION` 位置帧保留 struct/pack 供协议测试。Reverse IMU uplink (`I:ax,ay,az,gx,gy,gz`) is parsed into `last_imu` but not yet consumed.
+
+## Config & Theming
+
+- `config/tag_config.txt` — 13 tags in 4 nested rings (outer 13.7 cm → center 1.3 cm). Format: `ID tag_size x y z roll pitch yaw`. Preview with `python scripts/visualize_layout.py`.
+- `config/filter_config.txt` — EWMA/fusion params (`alpha_min/max`, `ref_area`, `reset_n`, `warmup_n`, `max_rpe`, `roi_margin`, `roi_full_frame_interval`) + 制导 PID 键 (`pid_enabled/standoff/deadband`, 每通道 `pid_{roll,pitch,yaw}_{kp,ki,kd,limit}`)。PID 参数可运行中热更。
+- `config/calib_names.txt` — friendly names for the `.yml` files in `calibration/`.
+- `config/flight_channels.txt` — which quantities the **flight view** shows (label/unit/decimals/hero/enabled). Keys are bound in `src/gui/flight_view.cpp`; editing the file needs no recompile.
+- `config/` + `calibration/` are copied next to the exe post-build (`copy_runtime_data` in `cmake/WindowsDeploy.cmake`), so runtime loads them relative to the exe.
+
+Theming is **dark-only** and flat (spec + rules live in `design-system/MASTER.md`):
+`include/gui/theme.h` holds the color tokens (semantic colors are large-fill
+only; buttons are neutral). QSS is `assets/style_dark.qss` (single resource in
+`assets/apriltag_gui.qrc`), compiled into resources, so a QSS change requires a
+**rebuild**. `MainWindow::themeChanged` is emitted so non-QSS coloring (3D
+scene, GL clear colour) re-applies tokens. No light theme, no runtime theme toggle.
+
+## Windows deployment (cmake/WindowsDeploy.cmake)
+
+Shared functions used by both the app and tests: `deploy_qt_runtime` (post-build windeployqt), `copy_runtime_data`, `install_windows_runtime` (install-time windeployqt + VC++ redist + OpenCV DLLs), `_agv_opencv_dll_dir` (resolves the `opencv_world*.dll` dir from the imported `opencv_world` target). Keep post-build and install deployment in sync by editing this module, not inline blocks.
+
+## Gotchas
+
+- `src/gui/main_qt.cpp` forces `Qt::AA_UseDesktopOpenGL` — Qt 6 defaults to ANGLE, which lacks the legacy `glBegin`/`glEnd` calls `Pose3DWidget` relies on.
+- `src/gui/platform_utils.cpp` (Qt, `QCoreApplication`) is the one "core-ish" file kept out of `agv_core`; it stays app-side.
+- Serial I/O is Win32-only (`#ifdef _WIN32` in `include/core/serial_link.h`); non-Windows paths are stubs.
+- The OpenCV DLL dir is resolved automatically for install and for `ctest` PATH; for running the app exe directly from a shell you may need that dir on `PATH` (windeployqt does not copy OpenCV).
+- windeployqt warns "Cannot find Visual Studio installation directory" when not run under vcvars; Qt DLLs are still deployed, but the VC++ redist copy step is skipped unless `VCToolsRedistDir` is set (run from a developer prompt).

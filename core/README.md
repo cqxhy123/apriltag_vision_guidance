@@ -1,0 +1,100 @@
+# AprilTag 视觉 + 制导核心库 (agv_core)
+
+零 Qt 依赖的静态库，提供 AprilTag 检测、位姿融合、ROI 加速、串口通信、CSV 记录等功能。由顶层应用工程 `add_subdirectory(core)` 集成，也可独立构建。
+
+## 依赖
+
+| 库 | 用途 |
+|---|---|
+| OpenCV ≥ 4.x | 图像处理、相机标定、矩阵运算 |
+| AprilTag3 | AprilTag 检测（C 库） |
+
+## 模块速览
+
+| 文件 | 功能 |
+|---|---|
+| `tag_detector.cpp` | AprilTag 检测（自适应阈值 + 四边形提取 + PnP） |
+| `fusion.cpp` / `fusion_pipeline.cpp` | 多标签加权融合（EWMA + 重投影误差过滤 + ROI） |
+| `capture_thread.cpp` | 线程化 `cv::VideoCapture` 封装 |
+| `transmit_thread.cpp` | 异步串口发送 |
+| `serial_link.cpp` | Win32 串口封装 |
+| `quaternion.cpp` | 四元数 ↔ 欧拉角 ↔ 旋转矩阵 |
+| `calibration.cpp` | 棋盘格相机标定 |
+| `visualization.cpp` | OpenCV 绘图工具（坐标轴、检测框、3D 姿态、质量分析） |
+| `config.cpp` | 标签阵列 + 滤波参数文件解析 |
+| `csv_logger.cpp` | 线程安全 CSV 数据记录 |
+
+## 目录布局
+
+源码/头文件与 GUI 应用共享，按目录分隔：
+
+```
+<repo root>/
+├── core/
+│   ├── CMakeLists.txt          # 本库构建脚本
+│   └── cmake/FindAprilTag3.cmake
+├── include/core/               # 核心库头文件（本库编译 + GUI 使用）
+├── src/core/                   # 核心库源文件（零 Qt 依赖）
+├── config/ calibration/        # 运行时数据（独立构建时安装到 share/agv_core）
+└── tests/                      # 链接 agv_core 的 CTest 用例
+```
+
+> 说明：`platform_utils.cpp` 依赖 Qt（`QCoreApplication`），**不属于**核心库，位于 `src/gui/`，由 GUI 应用单独编译。
+
+## 构建
+
+### 集成模式（推荐）
+
+在顶层应用工程里已自动 `add_subdirectory(core)`，无需单独配置。
+
+### 独立模式
+
+仅需 OpenCV + AprilTag3：
+
+```bash
+cmake -S core -B core/build \
+    -DAPRILTAG3_ROOT=<apriltag3-install-prefix> \
+    -DOpenCV_DIR=<opencv-config-dir>
+cmake --build core/build
+cmake --install core/build --prefix <install>   # 仅独立构建时安装
+```
+
+## 使用示例
+
+```cpp
+#include "tag_detector.h"
+#include "fusion_pipeline.h"
+#include "config.h"
+#include "calibration.h"
+
+// 1. 加载标定
+cv::Mat K, D;
+load_calibration("calibration/camera_0.yml", K, D);
+
+// 2. 加载标签配置
+std::map<int, TagConfig> cfgs;
+read_tag_config("config/tag_config.txt", cfgs);
+
+// 3. 创建融合流水线
+FilterConfig fc;
+FusionPipeline pipeline(fc);
+
+// 4. 创建 AprilTag 检测器 (tag36h11)
+apriltag_family_t* tf = tag36h11_create();
+apriltag_detector_t* td = apriltag_detector_create();
+apriltag_detector_add_family(td, tf);
+
+// 5. 逐帧检测 → 位姿估计
+cv::Mat frame = ...;  // 从相机/视频获取
+image_u8_t im = { frame.cols, frame.rows, (int)frame.step, frame.data };
+zarray_t* dets = apriltag_detector_detect(td, &im);
+std::vector<TagPose> poses =
+    estimate_and_annotate_tags(dets, gray, frame, cfgs, K, D, /*maxRpe=*/3.0);
+
+// 6. 多标签融合 + EWMA 时序滤波
+FusedPose pose = pipeline.process(poses);
+```
+
+## 测试
+
+核心算法的 CTest 用例位于 `../tests/`（协议、配置解析、融合/滤波），由顶层工程配置，见顶层 README 的「测试」一节。

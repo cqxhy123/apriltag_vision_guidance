@@ -1,0 +1,130 @@
+#include "help_guide.h"
+#include "theme.h"
+
+#include <QDialog>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QTextBrowser>
+#include <QPushButton>
+#include <QObject>
+
+static QString helpCSS()
+{
+    return QString(R"(
+body { font-family: "Segoe UI", sans-serif; font-size: 10pt;
+       color: %1; background: %2; }
+h1 { font-size: 14pt; color: %3; margin-top: 0; }
+h2 { font-size: 11pt; color: %4; margin: 16px 0 4px 0; }
+kbd { background: %5; color: %3; padding: 1px 5px; border-radius: 3px;
+      font-family: "Consolas", monospace; font-size: 9pt; }
+code { font-family: "Consolas", monospace; font-size: 9pt; color: #34C759; }
+.param { color: #FF9500; font-weight: 600; }
+ul { margin: 2px 0 2px 16px; padding: 0; }
+li { margin: 2px 0; }
+table { border-collapse: collapse; font-size: 9pt; }
+td, th { padding: 2px 8px; text-align: left; }
+th { color: %4; font-weight: 600; }
+a { color: #007AFF; }
+)")
+    .arg(token::textPrimary().name())       // %1  body color
+    .arg(token::bgMain().name())            // %2  background
+    .arg(token::textPrimary().name())       // %3  h1, kbd color
+    .arg(token::textSecondary().name())     // %4  h2, th color
+    .arg(token::bgInput().name());          // %5  kbd background
+}
+
+static const char* kFullHtml = R"(
+<h1>AprilTag 视觉位姿检测 v2.0</h1>
+<p>北航水面飞行器项目 &mdash; 双喷口 VTOL 自主着陆引导。</p>
+
+<h2>快速开始</h2>
+<ol>
+  <li>菜单 <b>文件 &rarr; 打开摄像头</b>：选择摄像头与标定文件。<br>
+      若摄像头未标定，系统会引导您完成标定。</li>
+  <li>或 <b>文件 &rarr; 打开视频</b> 播放录制的视频。</li>
+  <li>点顶部系统栏 <b>开始</b>（或 <kbd>Ctrl+R</kbd>）开始检测；<b>停止</b>（<kbd>Ctrl+.</kbd>）结束。
+      检测开始/停止不切换页面——实拍与 3D 小窗常驻底部。</li>
+</ol>
+
+<h2>飞行 / 调试 两种视图</h2>
+<p>顶部系统栏的<b>模式按钮</b>（或 <kbd>Ctrl+1</kbd>；命令行加 <code>--flight</code> 可启动即进入飞行视图）在两种视图间切换。按钮文字显示<b>当前所处模式</b>：现在在飞行就显示「飞行模式」，在调试就显示「调试模式」，点击切到另一种：</p>
+<table>
+<tr><th>视图</th><th>内容</th></tr>
+<tr><td>调试视图</td><td>左侧栏：<b>标定 / 参数 / 串口</b>（内嵌页）。主区显示所选工具页，底部常驻<b>实拍 + 3D</b> 双小窗。适合标定、调参与回放。</td></tr>
+<tr><td>飞行视图</td><td>左侧栏：<b>实时监控</b>（大 3D 姿态 + 右下实拍画中画）/ <b>数据显示</b>（左：状态徽标 + 主通道卡片，由 config/flight_channels.txt 决定；右：串口收发）。底部「参数」弹出设置对话框。</td></tr>
+</table>
+
+<h2>界面布局（调试视图）</h2>
+<table>
+<tr><th>区域</th><th>内容</th></tr>
+<tr><td>顶部系统栏</td><td>LIVE / IDLE &bull; FPS &bull; CAM &bull; 延迟 &bull; TX &bull; 串口三态（绿=已连 / 黄=重连 / 红=失败原因）&bull; 开始 / 停止 &bull; 模式切换（显示当前模式）</td></tr>
+<tr><td>左侧栏</td><td>标定 / 参数 / 串口（三页切换）</td></tr>
+<tr><td>主区</td><td>当前工具页：标定向导 / 参数编辑 / 串口监视</td></tr>
+<tr><td>底部小窗条</td><td>实时标注视频 + 3D 姿态（常驻，检测运行时更新）</td></tr>
+<tr><td>底部状态栏</td><td>距离 &bull; 置信度 &bull; 标签 &bull; 参数生效提示（仅调试视图显示）</td></tr>
+</table>
+
+<h2>参数与串口</h2>
+<ul>
+  <li><b>调试视图「参数」页</b> / <b>飞行视图「参数」弹窗</b>：滤波参数（alpha_min/alpha_max/ref_area/reset_n/warmup_n/max_rpe/roi_margin/roi_ff_interval）＋
+      检测参数（quad_decimate/nthreads/refine_edges）。改动须点<b>应用</b>生效：
+      PID 运行中即可热更；滤波/检测运行中只读，停止后修改、开始检测时生效。
+      按钮：应用 / 恢复默认（恢复默认只填回出厂值，仍须点应用）。</li>
+  <li><b>PID · 目标姿态角（视觉制导）</b>：把平台相对位置（竖直板）映射为目标姿态角下行给飞控——
+      俯仰 ← (px−D) 保持距离、横滚 ← py 对中、偏航默认停用(Kp=0)。每通道 Kp/Ki/Kd/限幅，方向反翻 Kp 负号即可。
+      「启用 PID 下行」勾选后开始发帧；PID 走主「应用」，运行中亦可热更。</li>
+  <li><b>调试「串口」页</b>与<b>飞行「数据显示」右侧</b>串口面板（跟随检测）：
+      实时显示检测链路发出的目标姿态帧（MSG_GUIDANCE_TARGET，TX hex）与收到的数据（RX）；状态行随系统栏变色，
+      失败时提示原因并在自动重试时显示重试次数。面板只做跟随显示，连接参数取自检测设置。</li>
+</ul>
+
+<h2>串口 / 记录开关</h2>
+<table>
+<tr><th>位置</th><th>作用</th></tr>
+<tr><td>设置 &rarr; 串口发送</td><td>勾选后检测时启用串口，<b>下次开始检测生效</b>。下行目标姿态帧还需在「参数」页勾选「启用 PID 下行」；两者都开才会发。默认关闭以保证地面安全。</td></tr>
+<tr><td>设置 &rarr; CSV 日志</td><td>每帧位姿记录到 <code>output/csv/pose_log_*.csv</code>，旧文件自动清理。<b>下次开始检测生效</b>；默认每次启动开启。</td></tr>
+</table>
+
+<h2>快捷键</h2>
+<table>
+<tr><th>按键</th><th>作用</th></tr>
+<tr><td>Ctrl+R</td><td>开始检测</td></tr>
+<tr><td>Ctrl+.</td><td>停止检测</td></tr>
+<tr><td>Ctrl+1</td><td>飞行 / 调试视图切换</td></tr>
+</table>
+
+)";
+
+void showHelpDialog(QWidget* parent)
+{
+    auto* dlg = new QDialog(parent);
+    dlg->setWindowTitle("使用说明");
+    dlg->resize(600, 640);
+    dlg->setMinimumSize(500, 420);
+
+    auto* root = new QVBoxLayout(dlg);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    auto* browser = new QTextBrowser(dlg);
+    browser->setOpenExternalLinks(true);
+    browser->setStyleSheet(QString("QTextBrowser { border: none; padding: 12px 16px; "
+                           "background: %1; color: %2; }")
+                           .arg(token::bgMain().name())
+                           .arg(token::textPrimary().name()));
+    browser->document()->setDefaultStyleSheet(helpCSS());
+    browser->setHtml(kFullHtml);
+    root->addWidget(browser, 1);
+
+    auto* bottom = new QHBoxLayout;
+    bottom->setContentsMargins(16, 8, 16, 12);
+    bottom->addStretch();
+    auto* closeBtn = new QPushButton("OK");
+    closeBtn->setFixedWidth(80);
+    QObject::connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::accept);
+    bottom->addWidget(closeBtn);
+
+    root->addLayout(bottom);
+    dlg->exec();
+    delete dlg;
+}

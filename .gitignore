@@ -1,0 +1,71 @@
+# CMake generated
+build*/
+out/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CMakeUserPresets.json
+
+# vcpkg
+vcpkg_installed/
+
+# Build output
+x64/
+x86/
+Debug/
+Release/
+*.dir/
+*.exe
+*.pdb
+*.obj
+*.ilk
+*.log
+*.vcxproj
+*.vcxproj.filters
+*.slnx
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.sln.docstates
+
+# Qt auto-generated
+*_autogen/
+
+# Packaging output (keep installer script, drop staging/ build results)
+packaged/*
+!packaged/setup.iss
+
+# Auto-generated output (CSV logs, plots, layout PNGs)
+output/csv/
+output/plot/
+output/layout/
+
+# Python
+__pycache__/
+*.pyc
+
+# Compiler artifacts
+*.tlog
+*.ipch
+
+# Qt deploy support (generated)
+.qro/
+*.qrc.depends
+
+# Local dev tooling / runtime dirs
+.qt/
+.workbuddy/
+.vscode/
+_verify/
+videos/
+
+# Claude Code local settings (machine-specific, not shared)
+.claude/
+
+# 相机标定：每台相机单独标定，内参机器相关，不入库。
+# 保留目录占位(.gitkeep) 使 post-build 拷贝与团队新克隆不因缺目录报错。
+calibration/*
+!calibration/.gitkeep

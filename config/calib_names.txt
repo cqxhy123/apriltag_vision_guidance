@@ -1,0 +1,5 @@
+# Calibration file friendly names
+# Format: <filename>=<name>
+# Filename must exactly match the .yml file in calibration/ directory.
+computer_front.yml=笔记本前置
+project_wireless.yml=无线图传

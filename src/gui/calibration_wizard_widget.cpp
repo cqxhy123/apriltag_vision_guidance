@@ -1,0 +1,449 @@
+#include "calibration_wizard_widget.h"
+#include "calibration.h"
+#include "platform_utils.h"
+
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
+#include <filesystem>
+#include <iostream>
+
+namespace fs = std::filesystem;
+
+CalibrationWizardWidget::CalibrationWizardWidget(int cameraIndex, QWidget* parent)
+    : QWidget(parent), activeCamera_(cameraIndex)
+{
+    auto* mainLayout = new QVBoxLayout(this);
+    mainLayout->setSpacing(10);
+    mainLayout->setContentsMargins(16, 16, 16, 16);
+
+    // ── Header ──
+    auto* header = new QLabel("摄像头标定");
+    header->setObjectName("dialogHeader");
+    mainLayout->addWidget(header);
+
+    hintLabel_ = new QLabel("将棋盘格对准摄像头。当网格变绿时，点击捕获或按空格键。\n"
+                            "从不同角度和距离拍摄图像，完整采集后即可开始标定。");
+    hintLabel_->setObjectName("dialogHint");
+    hintLabel_->setWordWrap(true);
+    mainLayout->addWidget(hintLabel_);
+
+    // ── Content row: preview + settings ──
+    auto* contentRow = new QHBoxLayout;
+
+    // Preview
+    previewLabel_ = new QLabel(this);
+    previewLabel_->setMinimumSize(400, 300);
+    previewLabel_->setAlignment(Qt::AlignCenter);
+    previewLabel_->setObjectName("previewPane");
+    previewLabel_->setText("启动摄像头中...");
+    contentRow->addWidget(previewLabel_, 1);
+
+    // Settings panel
+    auto* settingsPanel = new QWidget;
+    auto* settingsLayout = new QVBoxLayout(settingsPanel);
+    settingsLayout->setSpacing(12);
+
+    // Camera
+    auto* camGrp = new QGroupBox("摄像头");
+    auto* camForm = new QFormLayout(camGrp);
+    cameraCombo_ = new QComboBox;
+    connect(cameraCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &CalibrationWizardWidget::onCameraChanged);
+    camForm->addRow("选择:", cameraCombo_);
+    settingsLayout->addWidget(camGrp);
+
+    // Board params
+    auto* boardGrp = new QGroupBox("棋盘格参数");
+    auto* boardForm = new QFormLayout(boardGrp);
+    colsSpin_ = new QSpinBox;  colsSpin_->setRange(3, 20); colsSpin_->setValue(9);
+    rowsSpin_ = new QSpinBox;  rowsSpin_->setRange(3, 20); rowsSpin_->setValue(6);
+    sizeSpin_ = new QDoubleSpinBox; sizeSpin_->setRange(0.005, 0.5);
+    sizeSpin_->setDecimals(4); sizeSpin_->setSingleStep(0.001); sizeSpin_->setValue(0.029);
+    countSpin_ = new QSpinBox; countSpin_->setRange(5, 100); countSpin_->setValue(15);
+    boardForm->addRow("内角列数:", colsSpin_);
+    boardForm->addRow("内角行数:", rowsSpin_);
+    boardForm->addRow("方格尺寸(m):", sizeSpin_);
+    boardForm->addRow("采集数量:", countSpin_);
+    settingsLayout->addWidget(boardGrp);
+
+    // Progress
+    progressBar_ = new QProgressBar;
+    progressBar_->setRange(0, countSpin_->value());
+    progressBar_->setValue(0);
+    progressBar_->setFormat("已采集 %v / %m");
+    settingsLayout->addWidget(progressBar_);
+
+    statusLabel_ = new QLabel("等待采集...");
+    statusLabel_->setObjectName("dialogStatus");
+    statusLabel_->setWordWrap(true);
+    settingsLayout->addWidget(statusLabel_);
+
+    // Buttons
+    captureBtn_ = new QPushButton("捕获 (空格键)");
+    captureBtn_->setObjectName("applyButton");
+    captureBtn_->setEnabled(false);
+    connect(captureBtn_, &QPushButton::clicked, this, &CalibrationWizardWidget::onCapture);
+
+    computeBtn_ = new QPushButton("开始标定计算");
+    computeBtn_->setEnabled(false);
+    connect(computeBtn_, &QPushButton::clicked, this, &CalibrationWizardWidget::onCompute);
+
+    retryBtn_ = new QPushButton("重新采集");
+    retryBtn_->setVisible(false);
+    connect(retryBtn_, &QPushButton::clicked, this, &CalibrationWizardWidget::onRetry);
+
+    cameraRetryBtn_ = new QPushButton("重试摄像头");
+    cameraRetryBtn_->setVisible(false);
+    connect(cameraRetryBtn_, &QPushButton::clicked,
+            this, &CalibrationWizardWidget::onCameraRetry);
+
+    settingsLayout->addWidget(cameraRetryBtn_);
+    settingsLayout->addWidget(captureBtn_);
+    settingsLayout->addWidget(computeBtn_);
+    settingsLayout->addWidget(retryBtn_);
+
+    resultLabel_ = new QLabel;
+    resultLabel_->setWordWrap(true);
+    resultLabel_->setObjectName("resultLabel");
+    resultLabel_->setVisible(false);
+    settingsLayout->addWidget(resultLabel_);
+
+    settingsLayout->addStretch();
+    contentRow->addWidget(settingsPanel, 0);
+
+    mainLayout->addLayout(contentRow, 1);
+}
+
+CalibrationWizardWidget::~CalibrationWizardWidget()
+{
+    stopPreview();
+}
+
+// ─── Lifecycle ───────────────────────────────────────────────────────────
+
+void CalibrationWizardWidget::setActive(bool active)
+{
+    if (active == active_) return;
+    active_ = active;
+    if (active) {
+        if (!camerasPopulated_) {
+            populateCameras();
+            selectInitialCamera(activeCamera_);
+            camerasPopulated_ = true;
+        }
+        startPreview();
+    } else {
+        stopPreview();
+    }
+}
+
+void CalibrationWizardWidget::selectInitialCamera(int index)
+{
+    if (cameraCombo_->count() == 0) return;
+    for (int i = 0; i < cameraCombo_->count(); i++) {
+        if (cameraCombo_->itemData(i).toInt() == index) {
+            cameraCombo_->setCurrentIndex(i);
+            return;
+        }
+    }
+}
+
+// ─── Camera Management ────────────────────────────────────────────────
+
+void CalibrationWizardWidget::populateCameras()
+{
+    cameraCombo_->clear();
+    for (int i = 0; i <= 10; i++) {
+        cv::VideoCapture cap(i);
+        if (cap.isOpened()) {
+            int w = (int)cap.get(cv::CAP_PROP_FRAME_WIDTH);
+            int h = (int)cap.get(cv::CAP_PROP_FRAME_HEIGHT);
+            cap.release();
+            QString label = QString("摄像头 %1").arg(i);
+            if (w > 0 && h > 0)
+                label += QString(" (%1x%2)").arg(w).arg(h);
+            cameraCombo_->addItem(label, i);
+        }
+    }
+    if (cameraCombo_->count() == 0)
+        cameraCombo_->addItem("(未找到摄像头)", -1);
+}
+
+void CalibrationWizardWidget::onCameraChanged(int /*index*/)
+{
+    if (!active_) return;
+    int camIdx = cameraCombo_->currentData().toInt();
+    if (camIdx < 0) return;
+    activeCamera_ = camIdx;
+    stopPreview();
+    startPreview();
+}
+
+void CalibrationWizardWidget::startPreview()
+{
+    if (previewRunning_ || !active_) return;
+
+    cap_ = new cv::VideoCapture(activeCamera_);
+    if (!cap_->isOpened()) {
+        delete cap_; cap_ = nullptr;
+        // 区分「探测到但打不开（被占用）」与「根本没探测到」两种原因
+        bool listed = false;
+        for (int i = 0; i < cameraCombo_->count(); i++) {
+            if (cameraCombo_->itemData(i).toInt() == activeCamera_) { listed = true; break; }
+        }
+        const bool anyCamera = cameraCombo_->count() > 0
+            && cameraCombo_->itemData(0).toInt() >= 0;
+        if (!anyCamera) {
+            previewLabel_->setText("未检测到可用摄像头。\n请连接摄像头后点「重试摄像头」。");
+        } else if (!listed) {
+            previewLabel_->setText(QString("摄像头 %1 探测不到\n（未连接或正被其他程序占用）。\n点「重试摄像头」重新探测。").arg(activeCamera_));
+        } else {
+            previewLabel_->setText(QString("摄像头 %1 无法打开\n（可能正被其他程序占用）。\n关闭占用方后点「重试摄像头」。").arg(activeCamera_));
+        }
+        cameraRetryBtn_->setVisible(true);
+        return;
+    }
+    cap_->set(cv::CAP_PROP_FRAME_WIDTH, 640);
+    cap_->set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+
+    cameraRetryBtn_->setVisible(false);
+    previewLabel_->clear();   // 成功打开，等第一帧刷新画面
+    previewLabel_->setText("启动摄像头中...");
+
+    previewTimer_ = new QTimer(this);
+    connect(previewTimer_, &QTimer::timeout, this, &CalibrationWizardWidget::updatePreview);
+    previewTimer_->start(33); // ~30 fps
+    previewRunning_ = true;
+}
+
+void CalibrationWizardWidget::setOccupiedByDetection(bool occupied)
+{
+    if (!occupied) return;
+    if (previewRunning_) return;
+    cameraRetryBtn_->setVisible(false);
+    previewLabel_->setText("检测正在占用摄像头 — 标定预览已暂停。\n停止检测后本页会自动恢复画面。");
+}
+
+void CalibrationWizardWidget::onCameraRetry()
+{
+    if (!active_) return;
+    // 摄像头可能已被释放或新插入：先重新探测列表，再尝试打开当前选择
+    populateCameras();
+    selectInitialCamera(activeCamera_);
+    startPreview();
+}
+
+void CalibrationWizardWidget::stopPreview()
+{
+    if (previewTimer_) {
+        previewTimer_->stop();
+        delete previewTimer_;
+        previewTimer_ = nullptr;
+    }
+    if (cap_) {
+        cap_->release();
+        delete cap_;
+        cap_ = nullptr;
+    }
+    previewRunning_ = false;
+}
+
+// ─── Preview Loop ─────────────────────────────────────────────────────
+
+void CalibrationWizardWidget::updatePreview()
+{
+    if (!cap_ || !cap_->isOpened()) return;
+
+    cv::Mat frame;
+    if (!cap_->read(frame) || frame.empty()) return;
+
+    // Chessboard detection
+    boardSize_ = cv::Size(colsSpin_->value(), rowsSpin_->value());
+    std::vector<cv::Point2f> corners;
+    bool found = cv::findChessboardCorners(frame, boardSize_, corners,
+        cv::CALIB_CB_ADAPTIVE_THRESH | cv::CALIB_CB_NORMALIZE_IMAGE);
+
+    if (found && !corners.empty()) {
+        cv::Mat gray;
+        cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+        cv::cornerSubPix(gray, corners, cv::Size(11, 11), cv::Size(-1, -1),
+            cv::TermCriteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 30, 0.1));
+        lastCorners_ = corners;
+        boardFound_ = true;
+    } else {
+        boardFound_ = false;
+    }
+
+    drawOverlay(frame, corners, found);
+    captureBtn_->setEnabled(found && !calibrated_);
+
+    QImage qimg = matToQImage(frame);
+    previewLabel_->setPixmap(QPixmap::fromImage(qimg).scaled(
+        previewLabel_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+void CalibrationWizardWidget::drawOverlay(cv::Mat& frame,
+    const std::vector<cv::Point2f>& corners, bool found)
+{
+    if (found && !corners.empty()) {
+        cv::drawChessboardCorners(frame, boardSize_, corners, true);
+        // Green "ready" indicator
+        cv::circle(frame, cv::Point(20, 20), 8, cv::Scalar(0, 200, 0), -1);
+        cv::putText(frame, "棋盘格已检测 - 点击捕获",
+            cv::Point(36, 26), cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(0, 200, 0), 1);
+    } else {
+        cv::circle(frame, cv::Point(20, 20), 8, cv::Scalar(0, 0, 200), -1);
+        cv::putText(frame, "未检测到棋盘格",
+            cv::Point(36, 26), cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(0, 0, 200), 1);
+    }
+}
+
+// ─── Capture ──────────────────────────────────────────────────────────
+
+void CalibrationWizardWidget::onCapture()
+{
+    if (!boardFound_ || calibrated_) return;
+
+    boardSize_ = cv::Size(colsSpin_->value(), rowsSpin_->value());
+    squareSize_ = (float)sizeSpin_->value();
+    targetCount_ = countSpin_->value();
+    progressBar_->setMaximum(targetCount_);
+
+    // Build object points for this board
+    std::vector<cv::Point3f> obj;
+    for (int y = 0; y < boardSize_.height; y++)
+        for (int x = 0; x < boardSize_.width; x++)
+            obj.emplace_back(x * squareSize_, y * squareSize_, 0.f);
+
+    imagePoints_.push_back(lastCorners_);
+    objectPoints_.push_back(obj);
+
+    int n = (int)imagePoints_.size();
+    progressBar_->setValue(n);
+    statusLabel_->setText(QString("已采集 %1 / %2 张。请从不同角度继续拍摄。")
+        .arg(n).arg(targetCount_));
+
+    // Play a brief visual flash on the preview — objectName swap keeps the
+    // colours inside the QSS token system (see applyStatusTier pattern)
+    previewLabel_->setObjectName("previewPaneFlash");
+    previewLabel_->style()->unpolish(previewLabel_);
+    previewLabel_->style()->polish(previewLabel_);
+    QTimer::singleShot(200, this, [this]() {
+        previewLabel_->setObjectName("previewPane");
+        previewLabel_->style()->unpolish(previewLabel_);
+        previewLabel_->style()->polish(previewLabel_);
+    });
+
+    if (n >= targetCount_) {
+        captureBtn_->setEnabled(false);
+        computeBtn_->setEnabled(true);
+        computeBtn_->setObjectName("applyButton");
+        computeBtn_->style()->unpolish(computeBtn_);  // re-trigger QSS
+        computeBtn_->style()->polish(computeBtn_);
+        statusLabel_->setText(QString("已采集 %1 张图像，可以开始标定计算。").arg(n));
+    }
+}
+
+// ─── Compute Calibration ──────────────────────────────────────────────
+
+void CalibrationWizardWidget::onCompute()
+{
+    if (imagePoints_.size() < 5) {
+        QMessageBox::warning(this, "图像不足",
+            QString("至少需要5张图像，当前仅有%1张。请继续采集。").arg(imagePoints_.size()));
+        return;
+    }
+
+    cv::Mat frame;
+    if (cap_ && cap_->isOpened()) {
+        cap_->read(frame);
+    }
+    cv::Size imageSize = frame.empty()
+        ? cv::Size(640, 480)
+        : cv::Size(frame.cols, frame.rows);
+
+    K_ = cv::Mat::eye(3, 3, CV_64F);
+    D_ = cv::Mat::zeros(1, 5, CV_64F);
+    std::vector<cv::Mat> rvecs, tvecs;
+
+    rms_ = cv::calibrateCamera(objectPoints_, imagePoints_, imageSize,
+        K_, D_, rvecs, tvecs,
+        cv::CALIB_RATIONAL_MODEL,
+        cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 100, 1e-6));
+
+    calibrated_ = true;
+    captureBtn_->setEnabled(false);
+    computeBtn_->setEnabled(false);
+
+    const char* tier = (rms_ > 0.5) ? "resultLabelWarn" : "resultLabelOk";
+    resultLabel_->setObjectName(tier);
+    resultLabel_->style()->unpolish(resultLabel_);
+    resultLabel_->style()->polish(resultLabel_);
+    if (rms_ > 0.5) {
+        resultLabel_->setText(QString("标定完成，但误差较大(RMS: %1 px)。\n"
+            "请尝试从更多角度拍摄。").arg(rms_, 0, 'f', 3));
+    } else {
+        resultLabel_->setText(QString("标定成功！RMS: %1 px\n"
+            "焦距: fx=%2, fy=%3\n"
+            "光心: cx=%4, cy=%5")
+            .arg(rms_, 0, 'f', 4)
+            .arg(K_.at<double>(0,0), 0, 'f', 1)
+            .arg(K_.at<double>(1,1), 0, 'f', 1)
+            .arg(K_.at<double>(0,2), 0, 'f', 1)
+            .arg(K_.at<double>(1,2), 0, 'f', 1));
+    }
+    resultLabel_->setVisible(true);
+
+    // Save automatically
+    std::string calDir = resolvePath("calibration");
+    fs::create_directories(calDir);
+    QString calPath = QString::fromStdString(calDir + "/camera_" + std::to_string(activeCamera_) + ".yml");
+    save_calibration(calPath.toStdString(), K_, D_, rms_,
+        boardSize_.width, boardSize_.height, squareSize_, (int)imagePoints_.size());
+
+    savedPath_ = calPath;
+    statusLabel_->setText(QString("已保存到: %1").arg(calPath));
+
+    // Show retry button; the host (dialog wrapper) reacts to calibrationSaved.
+    retryBtn_->setVisible(true);
+    emit calibrationSaved(savedPath_);
+}
+
+void CalibrationWizardWidget::onRetry()
+{
+    // Reset capture state
+    imagePoints_.clear();
+    objectPoints_.clear();
+    calibrated_ = false;
+    lastCorners_.clear();
+    rms_ = 0.0;
+    savedPath_.clear();
+
+    progressBar_->setValue(0);
+    progressBar_->setMaximum(countSpin_->value());
+    statusLabel_->setText("等待采集...");
+    resultLabel_->setVisible(false);
+    retryBtn_->setVisible(false);
+    captureBtn_->setEnabled(false);  // will re-enable on next detection
+    computeBtn_->setEnabled(false);
+
+    emit collectingReset();
+}
+
+// ─── QImage Conversion ────────────────────────────────────────────────
+
+QImage CalibrationWizardWidget::matToQImage(const cv::Mat& mat)
+{
+    if (mat.type() == CV_8UC3) {
+        cv::Mat rgb;
+        cv::cvtColor(mat, rgb, cv::COLOR_BGR2RGB);
+        return QImage(rgb.data, rgb.cols, rgb.rows, rgb.step,
+                      QImage::Format_RGB888).copy();
+    }
+    return QImage();
+}

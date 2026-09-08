@@ -1,0 +1,59 @@
+# =============================================================================
+# AprilTag 融合滤波参数
+# =============================================================================
+# alpha_min / alpha_max: EWMA 平滑范围 (0~1)
+#   低置信度 → alpha_min (更平滑)
+#   高置信度 → alpha_max (更快响应)
+alpha_min = 0.30
+alpha_max = 0.70
+
+# ref_area: 置信度归一化参考像素面积
+#   置信度 = min(1, total_area_px / ref_area)
+#   值越大 → 越保守（更平滑）
+ref_area = 5000.0
+
+# reset_n: 连续丢失多少帧后触发暖启动
+reset_n = 10
+
+# warmup_n: 重捕获后 alpha 渐升的帧数
+warmup_n = 3
+
+# max_rpe: 重投影误差阈值（像素）
+#   超过此值的标签被拒绝参与融合
+max_rpe = 3.0
+
+# roi_margin: ROI 边距（标签包围盒的倍数, 0.0~1.0）
+#   越大越安全但越慢。代码内强制最小 50px。
+roi_margin = 0.3
+
+# roi_full_frame_interval: 每 N 帧强制全图检测一次
+#   防止 ROI 漂移导致平台丢失
+roi_full_frame_interval = 30
+
+# ── 视觉制导 PID（目标姿态角）──────────────────────────────────────────────
+# 竖直标签板：机体 FRD x前/y右/z下。
+#   pitch 通道 ← (px − standoff)：保持离板距离 D；误差 + 前偏（px 大）→ +pitch
+#   roll  通道 ← py：横向对中；+py(板在右) → +roll
+#   yaw   通道 ← 平台相对偏航(°)：对正机头。Kp=0 = 通道停用，
+#         现场按相机对板基准标定后启用（方向反翻 Kp 符号即可）。
+# 输出符号若与飞控姿态约定相反 → 翻对应 Kp 符号（Kp 可为负）。
+# pid_enabled 总开关：off 时不发目标姿态帧。
+pid_enabled = 0
+pid_standoff_m = 1.5
+pid_deadband_m = 0.02
+
+pid_roll_kp = 4.0
+pid_roll_ki = 0.0
+pid_roll_kd = 0.0
+pid_roll_limit_deg = 30.0
+
+pid_pitch_kp = 4.0
+pid_pitch_ki = 0.0
+pid_pitch_kd = 0.0
+pid_pitch_limit_deg = 30.0
+
+pid_yaw_kp = 0.0
+pid_yaw_ki = 0.0
+pid_yaw_kd = 0.0
+pid_yaw_limit_deg = 30.0
+

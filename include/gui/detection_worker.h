@@ -1,0 +1,186 @@
+#pragma once
+
+#include <QObject>
+#include <QImage>
+#include <QTimer>
+#include <QMutex>
+#include <QString>
+#include <QVector>
+
+#include <atomic>
+#include <memory>
+#include <map>
+#include <string>
+#include <chrono>
+
+#include <opencv2/opencv.hpp>
+
+#include "types.h"
+#include "detection_snapshot.h"
+#include "capture_thread.h"
+#include "tag_detector.h"
+#include "fusion_pipeline.h"
+#include "visualization.h"
+#include "csv_logger.h"
+#include "transmit_thread.h"
+#include "config.h"
+#include "vision_protocol.h"
+#include "coordinate.h"
+#include "pid_guidance.h"
+
+// ─── Configuration for starting detection ─────────────────────────
+
+struct DetectionConfig
+{
+    enum Mode { Camera, Video };
+    Mode mode = Camera;
+
+    int  cameraIndexA = 0;       // AprilTag detection camera
+    std::string videoPath;
+    std::string calibrationFile;
+
+    std::map<int, TagConfig> tagConfigs;
+    FilterConfig filterConfig;
+    std::string csvOutputPath;
+
+    std::string serialPort = "auto";
+    int serialBaud = 57600;
+    bool enableSerial = false;     // safety: default no TX
+    bool enableCsv    = true;      // record CSV log
+
+    // Detection params
+    double quadDecimate = 1.0;
+    int    nThreads     = 2;
+    int    refineEdges  = 1;
+};
+
+// ─── Lightweight status for UI updates ─────────────────────────────
+
+struct DetectionStatus
+{
+    enum State { Idle, OK, Predicting, Lost };
+
+    // Serial link lifecycle (richer than the legacy bool below).
+    enum LinkState { LinkIdle, LinkConnecting, LinkConnected, LinkFailed };
+
+    State state = Idle;
+    double fps = 0.0;
+    double distance = 0.0;
+    int tagCount = 0;
+    int tagTotal = 0;
+    double tagMaxRpe = 0.0;
+    int    confidence = 0;  // 0–100
+    bool serialConnected = false;
+    std::string serialPort;
+    int txHz = 0;
+
+    // Serial link feedback (worker auto-retry state machine).
+    LinkState serialState = LinkIdle;
+    std::string serialReason;   // 中文失败原因 (empty when healthy/idle)
+    int  serialRetryAttempt = 0;
+    bool serialRetrying = false;
+
+    // 采集源显示：camera "CAM 0 · 1280×720" / video "VIDEO · …"
+    std::string camInfo;
+};
+
+// 融合位姿的一次性分解结果：同一帧内 显示/CSV/制导/快照 共享，避免各消费点
+// 重复 decompose + 欧拉换算。语义保持现状：R/t_cam/q/euler_deg 为相机系，
+// pos_body 为其 FRD 轴置换；姿态角为相机系欧拉(度)，勿在此重新解释为机体欧拉。
+struct DecomposedPose {
+    bool     ok = false;
+    cv::Mat  R;          // 相机系旋转 3×3
+    cv::Vec3d t_cam;     // 相机系平移
+    cv::Vec4d q;         // 相机系四元数
+    cv::Vec3d euler_deg; // 相机系 RPY (度，现状语义)
+    cv::Vec3d pos_body;  // FRD 平移 (X前 Y右 Z下)
+};
+
+// ─── The Worker ────────────────────────────────────────────────────
+
+class DetectionWorker : public QObject
+{
+    Q_OBJECT
+public:
+    explicit DetectionWorker(QObject* parent = nullptr);
+    ~DetectionWorker() override;
+
+public slots:
+    void start(const DetectionConfig& config);
+    void stop();
+    void updateFilterConfig(const FilterConfig& fc);
+
+signals:
+    void frameReady(const QImage& frame);
+    void detectionDataReady(const DetectionSnapshot& snapshot);
+    void statusChanged(const DetectionStatus& status);
+    void errorOccurred(const QString& message);
+    // Serial monitor traffic (follow-detection mode): hex of the last TX
+    // MSG_GUIDANCE_TARGET frame + raw RX bytes accumulated since the previous emit.
+    void serialTraffic(const QString& txHex, const QString& rxText);
+
+private:
+    void processNextFrame();
+    void cleanup();
+    void startSerialRetryTimer();
+    void applyLinkState(DetectionStatus& s);
+    DetectionSnapshot buildSnapshot(const std::vector<TagPose>& poses, const FusedPose& fused,
+                                    const DecomposedPose* pose = nullptr) const;
+    QImage matToQImage(const cv::Mat& mat);
+
+private slots:
+    void onSerialRetryTimeout();
+
+private:
+    // ── Detection state ──
+    apriltag_detector_t* td_ = nullptr;
+    apriltag_family_t*   tf_ = nullptr;
+    cv::Mat K_, D_;
+    std::map<int, TagConfig> tagConfigs_;
+    FilterConfig filterConfig_;
+    std::unique_ptr<FusionPipeline> fusionPipeline_;
+    FusedPose fusedPrev_;
+    int roiFfCounter_ = 0;
+    double maxTagSize_ = 0.01;  // overwritten in start() from tag config
+
+    // ── Capture ──
+    std::unique_ptr<CaptureThread> captureThreadA_;
+    std::unique_ptr<cv::VideoCapture> videoCapture_;
+    bool isVideoMode_ = false;
+    double videoFps_ = 30.0;
+    cv::Mat frameA_;
+    int subIdA_ = 0;
+    int frameId_ = 0;
+    std::string camInfo_;   // 采集源 + 实际分辨率（每次 start 填充）
+
+    // ── Timing ──
+    std::chrono::steady_clock::time_point t0_;
+    QTimer* processTimer_ = nullptr;
+
+    // ── Logging & Transmission ──
+    CsvLogger csvLogger_;
+    FixedRateTransmitter* transmitter_ = nullptr;
+    std::string serialPort_ = "auto";
+    int serialBaud_ = 57600;
+    bool enableSerial_ = false;
+    QTimer* serialRetryTimer_ = nullptr;   // auto-retry on failed open / dropped link
+    int serialRetryAttempt_ = 0;
+    bool serialWasConnected_ = false;
+
+    // ── 视觉制导（目标姿态角下行）──
+    PidGuidance pidGuidance_;
+    AttitudeTarget lastTarget_;            // 丢失时保持的上一目标角
+    int64_t lastGuidanceMs_ = 0;           // PID dt 时间戳 (ms)
+
+    // ── Thread safety ──
+    std::atomic<bool> running_{false};
+    mutable QMutex statusMutex_;
+    DetectionStatus currentStatus_;
+
+    // ── FPS stats ──
+    std::chrono::steady_clock::time_point lastFpsTime_;
+    int frameCount_ = 0;
+    double currentFps_ = 0.0;
+};
+
+Q_DECLARE_METATYPE(DetectionConfig)
