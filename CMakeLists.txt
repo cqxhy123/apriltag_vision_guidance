@@ -40,8 +40,8 @@ set(GUI_SOURCES
     src/gui/detection_worker.cpp
     src/gui/calibration_dialog.cpp
     src/gui/calibration_wizard_widget.cpp
-    src/gui/camera_selector_dialog.cpp
-    src/gui/video_selector_dialog.cpp
+    src/gui/device_store.cpp
+    src/gui/device_picker_dialog.cpp
     src/gui/pose_3d_widget.cpp
     src/gui/settings_dialog.cpp
     src/gui/settings_widget.cpp
@@ -58,8 +58,8 @@ set(GUI_HEADERS
     include/gui/detection_worker.h
     include/gui/calibration_dialog.h
     include/gui/calibration_wizard_widget.h
-    include/gui/camera_selector_dialog.h
-    include/gui/video_selector_dialog.h
+    include/gui/device_store.h
+    include/gui/device_picker_dialog.h
     include/gui/pose_3d_widget.h
     include/gui/settings_dialog.h
     include/gui/settings_widget.h

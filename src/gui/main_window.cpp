@@ -24,9 +24,8 @@
 #include <QButtonGroup>
 #include <QSplitter>
 
-#include "camera_selector_dialog.h"
-#include "video_selector_dialog.h"
-#include "calibration_dialog.h"
+#include "device_picker_dialog.h"
+#include "device_store.h"
 #include "calibration_wizard_widget.h"
 #include "settings_widget.h"
 #include "monitor_page.h"
@@ -178,7 +177,7 @@ void MainWindow::setupUi()
     rightLay->setSpacing(0);
 
     debugStack_ = new QStackedWidget(debugPage);
-    calibrationWiz_ = new CalibrationWizardWidget(0, debugStack_);
+    calibrationWiz_ = new CalibrationWizardWidget(QString(), debugStack_);
     settingsWiz_    = new SettingsWidget(filterDefaults_, 1.0, 2, 1, debugStack_);
     serialPanel_    = new SerialPanel(debugStack_);
     debugStack_->addWidget(calibrationWiz_);   // index 0 — 标定
@@ -594,73 +593,42 @@ void MainWindow::setupWorker()
 
 void MainWindow::onOpenCamera()
 {
-    CameraSelectorDialog dlgA(this);
-    dlgA.setWindowTitle("选择摄像头 - AprilTag");
+    DevicePickerDialog dlgA(DevicePickerDialog::Mode::Camera, this);
     if (dlgA.exec() != QDialog::Accepted) return;
 
-    int camA = dlgA.selectedCameraIndex();
-    std::string calFile = dlgA.selectedCalibrationFile().toStdString();
-
-    if (calFile.empty() || !std::filesystem::exists(calFile)) {
-        auto reply = QMessageBox::question(this, "未找到标定文件",
-            QString("摄像头 %1 尚未标定。\n\n"
-                    "精确位姿估计需要标定。\n"
-                    "是否现在标定？").arg(camA),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-
-        if (reply == QMessageBox::Yes) {
-            CalibrationDialog calDlg(camA, this);
-            if (calDlg.exec() == QDialog::Accepted && !calDlg.savedCalibrationPath().isEmpty()) {
-                calFile = calDlg.savedCalibrationPath().toStdString();
-            } else {
-                return;
-            }
-        } else {
-            return;
-        }
-    }
+    const CalibDevice dev = dlgA.chosenDevice();   // copy — dialog 已结束
+    QString calFile = dlgA.chosenCalibrationFile();
+    if (dev.key.empty() || calFile.isEmpty()) return;
 
     DetectionConfig config;
     config.mode = DetectionConfig::Camera;
-    config.cameraIndexA = camA;
-    config.calibrationFile = calFile;
+    config.cameraIndexA = dev.camera < 0 ? 0 : dev.camera;
+    config.calibrationFile = calFile.toStdString();
+    config.camWidth = dev.width;
+    config.camHeight = dev.height;
     if (!startDetection(config))
         return;
     if (sysCamValue_)
-        sysCamValue_->setText(QString("CAM %1").arg(camA));
+        sysCamValue_->setText(QString("CAM %1").arg(config.cameraIndexA));
 }
 
 void MainWindow::onOpenVideo()
 {
-    VideoSelectorDialog dlg(this);
+    DevicePickerDialog dlg(DevicePickerDialog::Mode::Video, this);
     if (dlg.exec() != QDialog::Accepted) return;
 
-    std::string calFile = dlg.selectedCalibrationFile().toStdString();
-
-    if (calFile.empty() || !std::filesystem::exists(calFile)) {
-        auto reply = QMessageBox::question(this, "未找到标定文件",
-            "未选择有效的标定文件。\n\n"
-            "精确位姿估计需要标定。\n"
-            "是否现在标定？",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-
-        if (reply == QMessageBox::Yes) {
-            CalibrationDialog calDlg(0, this);
-            if (calDlg.exec() == QDialog::Accepted && !calDlg.savedCalibrationPath().isEmpty()) {
-                calFile = calDlg.savedCalibrationPath().toStdString();
-            } else {
-                return;
-            }
-        } else {
-            return;
-        }
-    }
+    const CalibDevice dev = dlg.chosenDevice();
+    QString videoPath = dlg.videoPath();
+    QString calFile = dlg.chosenCalibrationFile();
+    if (dev.key.empty() || videoPath.isEmpty() || calFile.isEmpty()) return;
 
     DetectionConfig config;
     config.mode = DetectionConfig::Video;
-    config.videoPath = dlg.selectedVideoPath().toStdString();
-    config.cameraIndexA = 0;
-    config.calibrationFile = calFile;
+    config.videoPath = videoPath.toStdString();
+    config.cameraIndexA = dev.camera < 0 ? 0 : dev.camera;
+    config.calibrationFile = calFile.toStdString();
+    config.camWidth = dev.width;
+    config.camHeight = dev.height;
     if (!startDetection(config))
         return;
     if (sysCamValue_)

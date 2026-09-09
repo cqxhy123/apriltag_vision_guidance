@@ -69,11 +69,19 @@ body.down    = camera.down      body.Z ← cam.Y
 
 ## 3. 相机标定（棋盘格）
 
-`calibration.*` + `calibration_wizard_widget.*`：
+`calibration.*` + `device_registry.*` + `calibration_wizard_widget.*`：
 
-1. `cv::findChessboardCorners` 找角点 → `cv::cornerSubPix` 亚像素；
-2. `cv::calibrateCamera`（RATIONAL 畸变模型）求 K/D + RMS；
-3. 结果存 `calibration/camera_<index>.yml`，`tag_detector` 的 EPnP 读取使用。
+1. **设备登记表**（运行期 `calibration/devices.txt`，`device_registry.cpp`）把「逻辑设备」记为
+   `key + 备注 + 摄像头索引 + 工作分辨率`；标定文件按设备命名 `calibration/<key>.yml`
+   （不再用 `camera_<索引>.yml`，索引名既不稳定又会被多路相机互相覆盖）。设备选择/管理在
+   `DevicePickerDialog`：新建设备→立即标定；导入旧 `.yml`（绑定索引/分辨率）；重新标定＝同名覆盖。
+2. `cv::findChessboardCorners` 找角点 → `cv::cornerSubPix` 亚像素 → `cv::calibrateCamera`
+   （RATIONAL 畸变模型）求 K/D + RMS；
+3. 结果存 `calibration/<key>.yml`，**记录采样分辨率**（`image_width/image_height`，旧文件没有）。
+4. 检测端按登记分辨率打开采集（`CaptureThread`）；若实际分辨率 ≠ 标定分辨率（相机不认/视频原生不同），
+   `DetectionWorker` 把 K 按比例缩放到实际分辨率（`scale_camera_matrix`，帧整幅缩放下内参等价缩放），
+   保证 EPnP 用的内参总是有效。EPnP 读取使用 K/D（见 2 管线表格）。
+5. `calib_names.txt` 已废弃删除；对应关系由 `devices.txt` 统一承载。
 
 ## 4. 制导 PID（接在管线末端，非图像算法）
 

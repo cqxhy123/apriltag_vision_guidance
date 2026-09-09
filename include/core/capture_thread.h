@@ -16,7 +16,9 @@ struct CaptureThread {
     std::condition_variable cv;
     std::thread thr;
 
-    explicit CaptureThread(int idx);
+    // req_w/req_h>0 时在打开后、读属性前尝试设置目标分辨率（内参贴该分辨率）。
+    // 相机若不支持，cacheProps 读回实际值，调用方可按实际缩放 K。
+    explicit CaptureThread(int idx, int req_w = 0, int req_h = 0);
     explicit CaptureThread(const std::string& path);
     ~CaptureThread();
 

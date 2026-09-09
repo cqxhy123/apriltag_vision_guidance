@@ -1,8 +1,12 @@
 #include "capture_thread.h"
 
-CaptureThread::CaptureThread(int idx) {
+CaptureThread::CaptureThread(int idx, int req_w, int req_h) {
     opened_ = cap.open(idx);
-    cacheProps();
+    if (opened_ && req_w > 0 && req_h > 0) {
+        cap.set(cv::CAP_PROP_FRAME_WIDTH, req_w);
+        cap.set(cv::CAP_PROP_FRAME_HEIGHT, req_h);
+    }
+    cacheProps();   // 读回实际生效分辨率（相机可能不认目标值）
     start();
 }
 CaptureThread::CaptureThread(const std::string& path) {

@@ -45,6 +45,7 @@ find_package(AprilTag3 REQUIRED)
 set(CORE_SOURCES
     ${ROOT}/src/core/config.cpp
     ${ROOT}/src/core/calibration.cpp
+    ${ROOT}/src/core/device_registry.cpp
     ${ROOT}/src/core/fusion.cpp
     ${ROOT}/src/core/fusion_pipeline.cpp
     ${ROOT}/src/core/tag_detector.cpp
@@ -62,6 +63,7 @@ set(CORE_HEADERS
     ${ROOT}/include/core/types.h
     ${ROOT}/include/core/config.h
     ${ROOT}/include/core/calibration.h
+    ${ROOT}/include/core/device_registry.h
     ${ROOT}/include/core/fusion.h
     ${ROOT}/include/core/fusion_pipeline.h
     ${ROOT}/include/core/tag_detector.h

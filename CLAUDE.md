@@ -46,7 +46,7 @@ Code is split by dependency boundary into two directories that mirror each other
 `tests/` links `agv_core` and covers only core logic (no Qt, no external framework — tiny macros in `tests/test_framework.h`).
 
 Key layers:
-- **Core:** `config` (file parsing), `calibration`, `tag_detector` (AprilTag → EPnP → RPE), `fusion` + `fusion_pipeline` (area-weighted multi-tag fusion, MAD outlier rejection, EWMA filter with adaptive α, velocity estimation, dropout prediction), `pid_guidance` (per-axis 位置→目标姿态角 PID), `quaternion` (quat↔Euler↔matrix), `capture_thread` (threaded `cv::VideoCapture`), `transmit_thread` (fixed-rate serial TX), `serial_link` (Win32 serial), `csv_logger`, `visualization` (OpenCV drawing), `vision_protocol`/`coordinate` (header-only).
+- **Core:** `config` (file parsing), `calibration` (读写标定 + 分辨率元数据 + K 缩放), `device_registry` (设备登记表 parse/save, Qt-free), `tag_detector` (AprilTag → EPnP → RPE), `fusion` + `fusion_pipeline` (area-weighted multi-tag fusion, MAD outlier rejection, EWMA filter with adaptive α, velocity estimation, dropout prediction), `pid_guidance` (per-axis 位置→目标姿态角 PID), `quaternion` (quat↔Euler↔matrix), `capture_thread` (threaded `cv::VideoCapture`; 可按目标分辨率打开), `transmit_thread` (fixed-rate serial TX), `serial_link` (Win32 serial), `csv_logger`, `visualization` (OpenCV drawing), `vision_protocol`/`coordinate` (header-only).
 - **GUI:** `main_window` (two pages in a `QStackedWidget`: Debug | Flight;
   the Debug page is a left rail `标定/参数/串口` + tool pages + an
   always-visible bottom PIP strip (live camera + 3D); the Flight page is a
@@ -56,7 +56,9 @@ Key layers:
   reused as the data-page left column), `monitor_page` (flight monitor host),
   `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`/`settings_dialog`
   (嵌入式参数页 + 模态对话框薄壳，entry: 调试 rail「参数」页 / 飞行 rail「参数」弹窗),
-  `calibration_wizard_widget`/`calibration_dialog` (嵌入式标定页 + 模态薄壳),
+  `calibration_wizard_widget`/`calibration_dialog` (嵌入式标定页 + 模态薄壳; 标定目标 = 登记设备 key),
+  设备选择/管理 = `device_picker_dialog` + `device_store` (登记表 `calibration/devices.txt`;
+  取代旧 `camera_selector_dialog`/`video_selector_dialog` 与 `config/calib_names.txt`),
   `serial_panel` (串口面板 — 调试「串口」页 & 飞行「数据显示」右侧; 仅跟随检测
   follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示),
   `theme`. `charts_widget` was removed (no Qt6::Charts).
@@ -76,7 +78,7 @@ data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
 
 - `config/tag_config.txt` — 13 tags in 4 nested rings (outer 13.7 cm → center 1.3 cm). Format: `ID tag_size x y z roll pitch yaw`. Preview with `python scripts/visualize_layout.py`.
 - `config/filter_config.txt` — EWMA/fusion params (`alpha_min/max`, `ref_area`, `reset_n`, `warmup_n`, `max_rpe`, `roi_margin`, `roi_full_frame_interval`) + 制导 PID 键 (`pid_enabled/standoff/deadband`, 每通道 `pid_{roll,pitch,yaw}_{kp,ki,kd,limit}`)。PID 参数可运行中热更。
-- `config/calib_names.txt` — friendly names for the `.yml` files in `calibration/`.
+- `calibration/devices.txt`（**运行期**生成，`calibration/*` 已 git-忽略）— 设备登记表，每行一台逻辑相机：`key + 备注 + 摄像头索引 + 工作分辨率`。标定文件按设备命名 `calibration/<key>.yml` 且记录采样分辨率（`image_width/image_height`）；摄像头↔标定↔分辨率的对应关系由本表统一承载。旧 `config/calib_names.txt`（友好名表）已删除。
 - `config/flight_channels.txt` — which quantities the **flight view** shows (label/unit/decimals/hero/enabled). Keys are bound in `src/gui/flight_view.cpp`; editing the file needs no recompile.
 - `config/` + `calibration/` are copied next to the exe post-build (`copy_runtime_data` in `cmake/WindowsDeploy.cmake`), so runtime loads them relative to the exe.
 
@@ -98,3 +100,4 @@ Shared functions used by both the app and tests: `deploy_qt_runtime` (post-build
 - Serial I/O is Win32-only (`#ifdef _WIN32` in `include/core/serial_link.h`); non-Windows paths are stubs.
 - The OpenCV DLL dir is resolved automatically for install and for `ctest` PATH; for running the app exe directly from a shell you may need that dir on `PATH` (windeployqt does not copy OpenCV).
 - windeployqt warns "Cannot find Visual Studio installation directory" when not run under vcvars; Qt DLLs are still deployed, but the VC++ redist copy step is skipped unless `VCToolsRedistDir` is set (run from a developer prompt).
+- 标定内参绑定采样分辨率：`DetectionWorker::start` 按登记分辨率设 `CaptureThread`；若实际采集/视频分辨率与 yml 记录不符，把 K 缩放到实际分辨率（`scale_camera_matrix`）并给系统栏加「K已缩放」。`calibration/devices.txt` 是运行期文件（exe 旁），重建不删，不入 git。

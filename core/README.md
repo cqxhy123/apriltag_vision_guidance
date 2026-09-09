@@ -19,7 +19,8 @@
 | `transmit_thread.cpp` | 异步串口发送 |
 | `serial_link.cpp` | Win32 串口封装 |
 | `quaternion.cpp` | 四元数 ↔ 欧拉角 ↔ 旋转矩阵 |
-| `calibration.cpp` | 棋盘格相机标定 |
+| `calibration.cpp` | 标定读写（含采样分辨率元数据）+ 内参 K 分辨率缩放 |
+| `device_registry.cpp` | 设备登记表 `devices.txt` 解析/写回（Qt-free，运行期状态） |
 | `visualization.cpp` | OpenCV 绘图工具（坐标轴、检测框、3D 姿态、质量分析） |
 | `config.cpp` | 标签阵列 + 滤波参数文件解析 |
 | `csv_logger.cpp` | 线程安全 CSV 数据记录 |
@@ -67,9 +68,10 @@ cmake --install core/build --prefix <install>   # 仅独立构建时安装
 #include "config.h"
 #include "calibration.h"
 
-// 1. 加载标定
+// 1. 加载标定（文件按登记设备命名 calibration/<device_key>.yml；分辨率元数据可读回）
 cv::Mat K, D;
-load_calibration("calibration/camera_0.yml", K, D);
+int cw = 0, ch = 0;
+load_calibration("calibration/computer_front.yml", K, D, &cw, &ch);
 
 // 2. 加载标签配置
 std::map<int, TagConfig> cfgs;

@@ -1,5 +1,6 @@
 #include "calibration_wizard_widget.h"
 #include "calibration.h"
+#include "device_store.h"
 #include "platform_utils.h"
 
 #include <QVBoxLayout>
@@ -9,13 +10,14 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
+#include <QComboBox>
 #include <filesystem>
 #include <iostream>
 
 namespace fs = std::filesystem;
 
-CalibrationWizardWidget::CalibrationWizardWidget(int cameraIndex, QWidget* parent)
-    : QWidget(parent), activeCamera_(cameraIndex)
+CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidget* parent)
+    : QWidget(parent), initialDeviceKey_(deviceKey)
 {
     auto* mainLayout = new QVBoxLayout(this);
     mainLayout->setSpacing(10);
@@ -26,11 +28,24 @@ CalibrationWizardWidget::CalibrationWizardWidget(int cameraIndex, QWidget* paren
     header->setObjectName("dialogHeader");
     mainLayout->addWidget(header);
 
-    hintLabel_ = new QLabel("将棋盘格对准摄像头。当网格变绿时，点击捕获或按空格键。\n"
-                            "从不同角度和距离拍摄图像，完整采集后即可开始标定。");
+    hintLabel_ = new QLabel("选择标定目标设备，将棋盘格对准摄像头。当网格变绿时点击捕获或按空格键。\n"
+                            "从不同角度和距离拍摄图像，完整采集后即可开始标定。\n"
+                            "（新建/登记设备请通过「摄像头」入口的「新建设备」完成）");
     hintLabel_->setObjectName("dialogHint");
     hintLabel_->setWordWrap(true);
     mainLayout->addWidget(hintLabel_);
+
+    // ── Target device ──
+    auto* devRow = new QHBoxLayout;
+    auto* devLbl = new QLabel("标定结果存入设备:");
+    devLbl->setObjectName("dialogHint");
+    deviceCombo_ = new QComboBox;
+    deviceCombo_->setMinimumWidth(260);
+    connect(deviceCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &CalibrationWizardWidget::onDeviceChanged);
+    devRow->addWidget(devLbl);
+    devRow->addWidget(deviceCombo_, 1);
+    mainLayout->addLayout(devRow);
 
     // ── Content row: preview + settings ──
     auto* contentRow = new QHBoxLayout;
@@ -131,20 +146,85 @@ void CalibrationWizardWidget::setActive(bool active)
     if (active == active_) return;
     active_ = active;
     if (active) {
+        populateDevices();                 // 登记表可能已变化：每次激活都重刷
+        // 选定目标：外部指定 > 当前选择 > 上次使用
+        std::string want = !targetKey_.isEmpty() ? targetKey_.toStdString()
+            : (!initialDeviceKey_.isEmpty() ? initialDeviceKey_.toStdString()
+                                            : device_store::lastUsed());
+        int pick = -1;
+        for (int i = 0; i < deviceCombo_->count(); i++) {
+            if (deviceCombo_->itemData(i).toString().toStdString() == want) { pick = i; break; }
+        }
+        if (pick < 0 && deviceCombo_->count() > 0) pick = 0;
+        if (deviceCombo_->count() > 0 && deviceCombo_->currentIndex() != pick)
+            deviceCombo_->setCurrentIndex(pick);    // 触发 onDeviceChanged
+        else
+            onDeviceChanged(deviceCombo_->currentIndex());
+
         if (!camerasPopulated_) {
             populateCameras();
-            selectInitialCamera(activeCamera_);
             camerasPopulated_ = true;
         }
-        startPreview();
+        applyDeviceCamera();               // 相机下拉对齐到设备登记的索引
+        if (!previewRunning_) startPreview();
     } else {
         stopPreview();
     }
 }
 
+// ─── Device (target) management ────────────────────────────────────────
+
+void CalibrationWizardWidget::populateDevices()
+{
+    deviceCombo_->blockSignals(true);
+    deviceCombo_->clear();
+    deviceKeys_.clear();
+
+    auto devs = device_store::load();
+    if (devs.empty()) {
+        deviceCombo_->addItem("(无登记设备 — 请先经「摄像头」入口新建设备)", QVariant());
+    }
+    for (const auto& d : devs) {
+        QString disp = QString::fromStdString(d.key);
+        if (!d.note.empty())
+            disp = QString::fromStdString(d.note) + " (" + disp + ")";
+        QString res = (d.width > 0 && d.height > 0)
+            ? QString("%1×%2").arg(d.width).arg(d.height) : "原生";
+        QString cam = d.camera >= 0 ? QString("索引%1").arg(d.camera) : "未绑定";
+        deviceKeys_.push_back(d.key);
+        deviceCombo_->addItem(disp + "  ·  " + cam + "  ·  " + res, QString::fromStdString(d.key));
+    }
+    deviceCombo_->blockSignals(false);
+}
+
+QString CalibrationWizardWidget::targetDeviceKey() const { return targetKey_; }
+
+void CalibrationWizardWidget::onDeviceChanged(int index)
+{
+    if (index < 0 || index >= deviceCombo_->count()) {
+        targetKey_.clear();
+        return;
+    }
+    targetKey_ = deviceCombo_->itemData(index).toString();
+    if (!active_) return;
+    if (previewRunning_) stopPreview();
+    applyDeviceCamera();
+    startPreview();
+}
+
+void CalibrationWizardWidget::applyDeviceCamera()
+{
+    if (targetKey_.isEmpty()) return;
+    const auto devs = device_store::load();
+    const CalibDevice* d = find_device(devs, targetKey_.toStdString());
+    if (!d || d->camera < 0) return;
+    if (cameraCombo_)
+        selectInitialCamera(d->camera);
+}
+
 void CalibrationWizardWidget::selectInitialCamera(int index)
 {
-    if (cameraCombo_->count() == 0) return;
+    if (!cameraCombo_ || cameraCombo_->count() == 0) return;
     for (int i = 0; i < cameraCombo_->count(); i++) {
         if (cameraCombo_->itemData(i).toInt() == index) {
             cameraCombo_->setCurrentIndex(i);
@@ -208,8 +288,20 @@ void CalibrationWizardWidget::startPreview()
         cameraRetryBtn_->setVisible(true);
         return;
     }
-    cap_->set(cv::CAP_PROP_FRAME_WIDTH, 640);
-    cap_->set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+
+    // 采样分辨率 = 目标设备登记的分辨率（内参贴它）；未登记/原生用 640×480 兜底
+    int wantW = 640, wantH = 480;
+    if (!targetKey_.isEmpty()) {
+        const auto devs = device_store::load();
+        const CalibDevice* d = find_device(devs, targetKey_.toStdString());
+        if (d && d->width > 0 && d->height > 0) { wantW = d->width; wantH = d->height; }
+    }
+    cap_->set(cv::CAP_PROP_FRAME_WIDTH, wantW);
+    cap_->set(cv::CAP_PROP_FRAME_HEIGHT, wantH);
+    // 记录相机实际给出的采样尺寸（可能与请求不同）
+    sampleW_ = (int)cap_->get(cv::CAP_PROP_FRAME_WIDTH);
+    sampleH_ = (int)cap_->get(cv::CAP_PROP_FRAME_HEIGHT);
+    if (sampleW_ <= 0 || sampleH_ <= 0) { sampleW_ = wantW; sampleH_ = wantH; }
 
     cameraRetryBtn_->setVisible(false);
     previewLabel_->clear();   // 成功打开，等第一帧刷新画面
@@ -280,7 +372,7 @@ void CalibrationWizardWidget::updatePreview()
     }
 
     drawOverlay(frame, corners, found);
-    captureBtn_->setEnabled(found && !calibrated_);
+    captureBtn_->setEnabled(found && !calibrated_ && !targetKey_.isEmpty());
 
     QImage qimg = matToQImage(frame);
     previewLabel_->setPixmap(QPixmap::fromImage(qimg).scaled(
@@ -308,6 +400,10 @@ void CalibrationWizardWidget::drawOverlay(cv::Mat& frame,
 void CalibrationWizardWidget::onCapture()
 {
     if (!boardFound_ || calibrated_) return;
+    if (targetKey_.isEmpty()) {
+        statusLabel_->setText("请先在顶部选择标定目标设备。");
+        return;
+    }
 
     boardSize_ = cv::Size(colsSpin_->value(), rowsSpin_->value());
     squareSize_ = (float)sizeSpin_->value();
@@ -358,14 +454,13 @@ void CalibrationWizardWidget::onCompute()
             QString("至少需要5张图像，当前仅有%1张。请继续采集。").arg(imagePoints_.size()));
         return;
     }
-
-    cv::Mat frame;
-    if (cap_ && cap_->isOpened()) {
-        cap_->read(frame);
+    if (targetKey_.isEmpty()) {
+        QMessageBox::warning(this, "未选择设备", "请先在顶部选择标定结果要存入的设备。");
+        return;
     }
-    cv::Size imageSize = frame.empty()
-        ? cv::Size(640, 480)
-        : cv::Size(frame.cols, frame.rows);
+
+    cv::Size imageSize(sampleW_ > 0 ? sampleW_ : 640,
+                       sampleH_ > 0 ? sampleH_ : 480);
 
     K_ = cv::Mat::eye(3, 3, CV_64F);
     D_ = cv::Mat::zeros(1, 5, CV_64F);
@@ -390,21 +485,50 @@ void CalibrationWizardWidget::onCompute()
     } else {
         resultLabel_->setText(QString("标定成功！RMS: %1 px\n"
             "焦距: fx=%2, fy=%3\n"
-            "光心: cx=%4, cy=%5")
+            "光心: cx=%4, cy=%5\n"
+            "分辨率: %6×%7")
             .arg(rms_, 0, 'f', 4)
             .arg(K_.at<double>(0,0), 0, 'f', 1)
             .arg(K_.at<double>(1,1), 0, 'f', 1)
             .arg(K_.at<double>(0,2), 0, 'f', 1)
-            .arg(K_.at<double>(1,2), 0, 'f', 1));
+            .arg(K_.at<double>(1,2), 0, 'f', 1)
+            .arg(imageSize.width).arg(imageSize.height));
     }
     resultLabel_->setVisible(true);
 
-    // Save automatically
-    std::string calDir = resolvePath("calibration");
-    fs::create_directories(calDir);
-    QString calPath = QString::fromStdString(calDir + "/camera_" + std::to_string(activeCamera_) + ".yml");
-    save_calibration(calPath.toStdString(), K_, D_, rms_,
-        boardSize_.width, boardSize_.height, squareSize_, (int)imagePoints_.size());
+    // 存到设备标定文件并回写登记表（相机索引 + 实际采样分辨率）
+    std::string key = targetKey_.toStdString();
+    QString calPath = QString::fromStdString(
+        device_calibration_path(device_store::calDir(), key));
+    if (!save_calibration(calPath.toStdString(), K_, D_, rms_,
+            boardSize_.width, boardSize_.height, squareSize_,
+            (int)imagePoints_.size(), imageSize.width, imageSize.height)) {
+        QMessageBox::critical(this, "保存失败",
+            QString("无法写入标定文件:\n%1").arg(calPath));
+        return;
+    }
+
+    auto devs = device_store::load();
+    bool updated = false;
+    for (auto& d : devs) {
+        if (d.key == key) {
+            d.camera = activeCamera_;
+            d.width = imageSize.width;
+            d.height = imageSize.height;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {   // 极端：登记表被外部删掉后仍标定 → 补回
+        CalibDevice nd;
+        nd.key = key;
+        nd.camera = activeCamera_;
+        nd.width = imageSize.width;
+        nd.height = imageSize.height;
+        devs.push_back(nd);
+    }
+    device_store::save(devs);
+    device_store::rememberLastUsed(key);
 
     savedPath_ = calPath;
     statusLabel_->setText(QString("已保存到: %1").arg(calPath));
@@ -412,6 +536,11 @@ void CalibrationWizardWidget::onCompute()
     // Show retry button; the host (dialog wrapper) reacts to calibrationSaved.
     retryBtn_->setVisible(true);
     emit calibrationSaved(savedPath_);
+}
+
+void CalibrationWizardWidget::resetCollection()
+{
+    onRetry();
 }
 
 void CalibrationWizardWidget::onRetry()

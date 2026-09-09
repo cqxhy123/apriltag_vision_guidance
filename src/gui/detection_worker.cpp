@@ -142,7 +142,8 @@ void DetectionWorker::start(const DetectionConfig& config)
         }
         videoFps_ = std::max(1.0, videoCapture_->get(cv::CAP_PROP_FPS));
     } else {
-        captureThreadA_ = std::make_unique<CaptureThread>(config.cameraIndexA);
+        captureThreadA_ = std::make_unique<CaptureThread>(
+            config.cameraIndexA, config.camWidth, config.camHeight);
         if (!captureThreadA_->is_opened()) {
             emit errorOccurred("Cannot open camera A");
             cleanup();
@@ -152,15 +153,27 @@ void DetectionWorker::start(const DetectionConfig& config)
 
     // 采集源显示信息（含实际分辨率，供系统栏 CAM / 判断瓶颈）
     camInfo_ = isVideoMode_ ? std::string("VIDEO") : ("CAM " + std::to_string(config.cameraIndexA));
+    int actualW = 0, actualH = 0;
     {
-        const int w = isVideoMode_
+        actualW = isVideoMode_
             ? (int)videoCapture_->get(cv::CAP_PROP_FRAME_WIDTH)
             : captureThreadA_->get_width();
-        const int h = isVideoMode_
+        actualH = isVideoMode_
             ? (int)videoCapture_->get(cv::CAP_PROP_FRAME_HEIGHT)
             : captureThreadA_->get_height();
-        if (w > 0 && h > 0)
-            camInfo_ += " · " + std::to_string(w) + "×" + std::to_string(h);
+        if (actualW > 0 && actualH > 0)
+            camInfo_ += " · " + std::to_string(actualW) + "×" + std::to_string(actualH);
+    }
+
+    // 标定内参绑定标定分辨率：若实际采集/视频分辨率与之不同，把 K 整幅缩放
+    // 到实际分辨率再检测（图像整幅缩放与针孔内参缩放等价，D 无需改）。
+    if (config.camWidth > 0 && config.camHeight > 0
+        && actualW > 0 && actualH > 0
+        && (config.camWidth != actualW || config.camHeight != actualH)) {
+        K_ = scale_camera_matrix(K_,
+            (double)actualW / config.camWidth,
+            (double)actualH / config.camHeight);
+        camInfo_ += " · K已缩放";
     }
 
     // Init transmitter — only when user explicitly enables serial

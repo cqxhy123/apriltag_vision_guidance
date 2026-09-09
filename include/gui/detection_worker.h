@@ -39,6 +39,11 @@ struct DetectionConfig
     std::string videoPath;
     std::string calibrationFile;
 
+    // 标定文件记录的工作分辨率（0 = 不强制）。相机模式把它设给采集端；
+    // 若实际采集/视频分辨率与之不同，worker 会把 K 按比例缩放到实际分辨率。
+    int camWidth = 0;
+    int camHeight = 0;
+
     std::map<int, TagConfig> tagConfigs;
     FilterConfig filterConfig;
     std::string csvOutputPath;

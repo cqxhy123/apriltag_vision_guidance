@@ -13,19 +13,21 @@
 #include <string>
 #include <vector>
 
-// ─── Chessboard calibration wizard (embeddable page) ────────────────────
-// Body extracted from the old CalibrationDialog so the flow can run both as
-// an in-page widget (调试模式「标定」页) and inside the modal CalibrationDialog
-// (camera/video open flow). Camera probing + preview start lazily on
-// setActive(true) — the constructor never grabs a camera. Completion is
-// reported through calibrationSaved(); the dialog wrapper turns that into an
-// Accept action and owns its bottom button row.
+// ─── Chessboard calibration wizard (embeddable page / modal body) ──────
+// Body shared by the 调试「标定」页 and the modal CalibrationDialog.
+// The calibration target is a 登记设备（device key）: result is written to
+// calibration/<key>.yml and the registry row's camera/分辨率 are updated to
+// the actual values used. Empty deviceKey → the top combo picks the target.
+// Camera probing + preview start lazily on setActive(true). Completion is
+// reported through calibrationSaved(path); the dialog wrapper turns that into
+// an Accept action and owns its bottom button row.
 
 class CalibrationWizardWidget : public QWidget
 {
     Q_OBJECT
 public:
-    explicit CalibrationWizardWidget(int cameraIndex = 0, QWidget* parent = nullptr);
+    explicit CalibrationWizardWidget(const QString& deviceKey = QString(),
+                                     QWidget* parent = nullptr);
     ~CalibrationWizardWidget() override;
 
     // Start/stop preview + camera ownership (page shown/hidden, detection run).
@@ -34,6 +36,9 @@ public:
     void setOccupiedByDetection(bool occupied);
     bool isCalibrated() const { return calibrated_; }
     QString lastCalibrationPath() const { return savedPath_; }
+    QString targetDeviceKey() const;
+    // 清空本批采集（等价"重新采集"），供宿主"再标一次"按钮调用。
+    void resetCollection();
 
 signals:
     // Emitted after a successful compute + auto-save.
@@ -48,18 +53,27 @@ private slots:
     void onRetry();
     void onCameraChanged(int index);
     void onCameraRetry();
+    void onDeviceChanged(int index);
 
 private:
+    void populateDevices();           // 从登记表填设备下拉
     void populateCameras();
     void selectInitialCamera(int index);
     void startPreview();
     void stopPreview();
     void drawOverlay(cv::Mat& frame, const std::vector<cv::Point2f>& corners, bool found);
     QImage matToQImage(const cv::Mat& mat);
+    void applyDeviceCamera();         // 按目标设备刷新相机索引/预览分辨率
 
     // ── Lifecycle ──
     bool active_ = false;
     bool camerasPopulated_ = false;
+    QString initialDeviceKey_;
+
+    // ── Device (calibration target) ──
+    QComboBox* deviceCombo_ = nullptr;    // 现有登记设备；选新建设备请先走「摄像头」入口
+    std::vector<std::string> deviceKeys_; // itemData(非空) = key
+    QString targetKey_;
 
     // ── Camera ──
     int activeCamera_ = 0;
@@ -82,6 +96,8 @@ private:
     int targetCount_ = 15;
     bool boardFound_ = false;
     std::vector<cv::Point2f> lastCorners_;
+    int sampleW_ = 640;   // 预览相机实际采样尺寸（标定时内参贴它，写入 yml）
+    int sampleH_ = 480;
 
     // ── UI elements ──
     QComboBox* cameraCombo_ = nullptr;
