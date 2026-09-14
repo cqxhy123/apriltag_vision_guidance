@@ -102,9 +102,10 @@ build_qt/Release/apriltag_vision_guidance.exe --flight  # 直接进入飞行监�
 ## 🔄 系统流程
 
 ```
-摄像头 / 视频 ─▶ CaptureThread ─▶ AprilTag 检测 ─▶ EPnP 位姿估计
-        ─▶ 多标签融合 ─▶ EWMA 滤波 ─▶ 制导 PID(目标姿态角) ─▶ 串口下行 / CSV 记录
-                                        └─────────▶ GUI（3D 姿态 + 实拍 + 数据页）
+摄像头 / 视频文件 ─▶ 采集（相机走 CaptureThread 独立线程；视频直接 cv::VideoCapture）
+        ─▶ AprilTag 检测 ─▶ EPnP 位姿估计 ─▶ 多标签融合 ─▶ EWMA 滤波
+        ─▶ 制导 PID(目标姿态角) ─▶ 串口下行 / CSV 记录
+                                └────▶ GUI（3D 姿态 + 实拍 + 数据页）
 ```
 
 ## 📁 项目结构

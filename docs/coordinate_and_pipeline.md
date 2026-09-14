@@ -57,7 +57,7 @@ body.down    = camera.down      body.Z ← cam.Y
 
 | 阶段 | 算法 / 操作 | 关键参数 | 作用 |
 |---|---|---|---|
-| 采集 | `CaptureThread` 独立线程，帧 swap + 条件变量 | — | 采集与检测解耦，避免阻塞 |
+| 采集 | `CaptureThread` 独立线程，帧 swap + 条件变量；检测端**阻塞读**等新帧 | 读超时 40ms | 采集与检测解耦；节奏由相机决定，非检测快慢 |
 | ROI 检测 | 有历史标签时只裁剪历史包围盒局部检测；每 N 帧全图校准 | `roi_margin`、`roi_full_frame_interval` | 提速 + 防 ROI 漂移丢平台 |
 | 检测 | AprilTag3 `tag36h11`：二值化→quad→解码；可选降采样/并行/边缘细化 | `quad_decimate`、`nthreads`、`refine_edges` | 输出标签 id + 4 角点 |
 | 角点细化 | 灰度图上四角亚像素优化 | — | 去掉 AprilTag 输出的半像素误差 |
@@ -66,6 +66,13 @@ body.down    = camera.down      body.Z ← cam.Y
 | 多标签融合 | **面积加权** + **MAD 离群剔除** | `ref_area` | 综合多个标签、抑制个别抖动 |
 | 时间滤波 | EWMA 自适应 α；含速度估计与丢帧外推 | `alpha_min/max`、`warmup_n`、`reset_n` | 平滑 + 短丢失预测(predicted) |
 | 标注 / 输出 | 中心点、边框、ID、距离、坐标轴、`matToQImage`、CSV | — | 显示、调试、记录 |
+
+> **唤醒节奏（帧率瓶颈常在此，而非算法本身）**：`DetectionWorker` 每 20 ms
+> （`Qt::PreciseTimer`）轮询采集线程，读超时 40 ms 阻塞等新帧。定时器只是唤醒源，
+> 真正节奏由相机决定 —— 故 `interval` 必须**短于**相机周期、读超时须**长于**相机周期，
+> 任一不成立就掉帧（实测 33 ms + 1 ms 超时配置下只有 21 fps，而单帧 proc 仅 1 ms）。
+> `CoarseTimer` 走 WM_TIMER，会被 Windows 15.6 ms 时钟粒度量化（33 ms → 约 47 ms），
+> 必须用 `PreciseTimer`。
 
 ## 3. 相机标定（棋盘格）
 

@@ -46,7 +46,7 @@ Code is split by dependency boundary into two directories that mirror each other
 `tests/` links `agv_core` and covers only core logic (no Qt, no external framework — tiny macros in `tests/test_framework.h`).
 
 Key layers:
-- **Core:** `config` (file parsing), `calibration` (读写标定 + 分辨率元数据 + K 缩放), `device_registry` (设备登记表 parse/save, Qt-free), `tag_detector` (AprilTag → EPnP → RPE), `fusion` + `fusion_pipeline` (area-weighted multi-tag fusion, MAD outlier rejection, EWMA filter with adaptive α, velocity estimation, dropout prediction), `pid_guidance` (per-axis 位置→目标姿态角 PID), `quaternion` (quat↔Euler↔matrix), `capture_thread` (threaded `cv::VideoCapture`; 可按目标分辨率打开), `transmit_thread` (fixed-rate serial TX), `serial_link` (Win32 serial), `csv_logger`, `visualization` (OpenCV drawing), `vision_protocol`/`coordinate` (header-only).
+- **Core:** `config` (file parsing), `calibration` (读写标定 + 分辨率元数据 + K 缩放), `device_registry` (设备登记表 parse/save, Qt-free), `tag_detector` (AprilTag → EPnP → RPE), `fusion` + `fusion_pipeline` (area-weighted multi-tag fusion, MAD outlier rejection, EWMA filter with adaptive α, velocity estimation, dropout prediction), `pid_guidance` (per-axis 位置→目标姿态角 PID), `quaternion` (quat↔Euler↔matrix), `capture_thread` (threaded `cv::VideoCapture`; 可按目标分辨率打开；`read` 阻塞等新帧), `transmit_thread` (fixed-rate serial TX), `serial_link` (Win32 serial), `csv_logger`, `visualization` (OpenCV drawing), `vision_protocol`/`coordinate` (header-only).
 - **GUI:** `main_window` (two pages in a `QStackedWidget`: Debug | Flight;
   the Debug page is a left rail `标定/参数/串口` + tool pages + an
   always-visible bottom PIP strip (live camera + 3D); the Flight page is a
@@ -63,12 +63,12 @@ Key layers:
   follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示),
   `theme`. `charts_widget` was removed (no Qt6::Charts).
 
-**Data flow:** camera/video → `CaptureThread` → `DetectionWorker` (QTimer-driven) → AprilTag detect → EPnP pose → `FusionPipeline` (fuse + EWMA) → CSV log + 制导 PID (`pid_guidance`) → `FixedRateTransmitter` (MSG_GUIDANCE_TARGET downlink).
+**Data flow:** camera → `CaptureThread`（独立线程）/ 视频文件 → `cv::VideoCapture`（直接读，不经 CaptureThread）→ `DetectionWorker` (QTimer-driven) → AprilTag detect → EPnP pose → `FusionPipeline` (fuse + EWMA) → CSV log + 制导 PID (`pid_guidance`) → `FixedRateTransmitter` (MSG_GUIDANCE_TARGET downlink).
 
 **Threading model:** `DetectionWorker` is a `QObject` moved to a `QThread`; cross-thread signals carry `DetectionSnapshot`/`TagSnapshot`/`DetectionConfig`/`FilterConfig`/`DetectionStatus` (registered in `src/gui/main_qt.cpp`). `FixedRateTransmitter` runs its own `std::thread`; `CaptureThread` wraps `cv::VideoCapture` in its own thread. Serial-monitor
 data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
 (hex) and raw RX bytes; `DetectionWorker` polls it each frame and emits
-`serialTraffic`, consumed by the debug `SerialPanel` (follow mode).
+`serialTraffic`, consumed by the debug `SerialPanel` (follow mode). `frameReady` 带**背压**：worker 用一次性在途标志（`frameInFlight_`）保证同一时刻最多一帧在 GUI 队列里，`MainWindow::onFrameReady` 回调 `frameAcknowledged()` 解除 —— 绘制慢时自动丢显示帧而非无限积压，不影响检测/融合/制导/CSV。
 
 **Coordinate frames** (`include/core/coordinate.h`): platform/wall, camera/OpenCV, and body FRD/STM32. `camera_to_body_frd()` permutes a camera vector `(X,Y,Z)=(right,down,forward)` to body `(forward,right,down)` via `(Z,X,Y)`. The camera is assumed forward-facing and upright.
 
@@ -96,6 +96,7 @@ Shared functions used by both the app and tests: `deploy_qt_runtime` (post-build
 ## Gotchas
 
 - `src/gui/main_qt.cpp` forces `Qt::AA_UseDesktopOpenGL` — Qt 6 defaults to ANGLE, which lacks the legacy `glBegin`/`glEnd` calls `Pose3DWidget` relies on.
+- **检测循环的唤醒节奏是帧率瓶颈所在**（不是检测算法）：相机模式用 20 ms `QTimer`+`Qt::PreciseTimer` 轮询，`CaptureThread::read` 阻塞至多 40 ms 等新帧 —— 定时器只是唤醒源，真正节奏由相机决定。故 `interval` 必须**短于**相机周期，读超时须**长于**相机周期；两个条件任一不成立就掉帧（实测 33 ms + 1 ms 超时 → 21 fps，proc 仅 1 ms）。`CoarseTimer` 走 WM_TIMER，会被 Windows 15.6 ms 时钟粒度量化（33 ms → 约 47 ms），故必须 `PreciseTimer`。视频模式不受此约束，`interval` 直接决定回放速度。
 - `src/gui/platform_utils.cpp` (Qt, `QCoreApplication`) is the one "core-ish" file kept out of `agv_core`; it stays app-side.
 - Serial I/O is Win32-only (`#ifdef _WIN32` in `include/core/serial_link.h`); non-Windows paths are stubs.
 - The OpenCV DLL dir is resolved automatically for install and for `ctest` PATH; for running the app exe directly from a shell you may need that dir on `PATH` (windeployqt does not copy OpenCV).

@@ -9,12 +9,6 @@ CaptureThread::CaptureThread(int idx, int req_w, int req_h) {
     cacheProps();   // 读回实际生效分辨率（相机可能不认目标值）
     start();
 }
-CaptureThread::CaptureThread(const std::string& path) {
-    isVideo_ = true;
-    opened_ = cap.open(path);
-    cacheProps();
-    start();
-}
 
 CaptureThread::~CaptureThread() {
     // 先停线程再 release：采集线程可能正阻塞在 cap.read()，并发 release/read
@@ -27,28 +21,19 @@ CaptureThread::~CaptureThread() {
 void CaptureThread::cacheProps() {
     width_  = (int)cap.get(cv::CAP_PROP_FRAME_WIDTH);
     height_ = (int)cap.get(cv::CAP_PROP_FRAME_HEIGHT);
-    fps_    = cap.get(cv::CAP_PROP_FPS);
 }
 
 void CaptureThread::start() {
-    cap.set(cv::CAP_PROP_BUFFERSIZE, 1);
-    cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 0.25);
+    cap.set(cv::CAP_PROP_BUFFERSIZE, 1);        // 尽量只留最新帧，防止旧帧排队
+    cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 0.25);  // 手动曝光（DirectShow 约定 0.25=手动）
     cap.set(cv::CAP_PROP_AUTO_WB, 0);
     thr = std::thread([this] {
         while (running) {
             cv::Mat f;
             if (!cap.read(f)) {
                 if (!running) break;
-                if (isVideo_) {
-                    cap.set(cv::CAP_PROP_POS_FRAMES, 0);   // 视频回放：到末尾回绕
-                    if (!cap.read(f)) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                        continue;
-                    }
-                } else {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                    continue;
-                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
             }
             {
                 std::lock_guard<std::mutex> lk(mtx);
@@ -68,11 +53,4 @@ bool CaptureThread::read(cv::Mat& out, int& sub_id, int timeout_ms) {
     std::swap(out, frame);
     sub_id = pub_id;
     return true;
-}
-
-void CaptureThread::rewind(int& sub_id) {
-    std::lock_guard<std::mutex> lk(mtx);
-    cap.set(cv::CAP_PROP_POS_FRAMES, 0);
-    pub_id = 0;
-    sub_id = 0;
 }

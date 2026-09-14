@@ -227,6 +227,7 @@ void DetectionWorker::start(const DetectionConfig& config)
     lastFpsTime_ = t0_;
     frameCount_ = 0;
     currentFps_ = 0.0;
+    frameInFlight_.store(false);   // 上一轮可能停在「已发未确认」
 
     currentStatus_.state = DetectionStatus::Idle;
     if (enableSerial_ && transmitter_) {
@@ -255,12 +256,15 @@ void DetectionWorker::start(const DetectionConfig& config)
     }
 
     // Start processing timer.
-    // Camera mode: 30 Hz (33 ms) is enough to match typical USB camera
-    // frame rates without burning CPU on empty polls.  Video mode uses
-    // the file's native frame rate (rounded up).
-    int interval = isVideoMode_ ? std::max(1, (int)(1000.0 / videoFps_)) : 33;
+    // 设备模式：定时器只是「该来帧了」的唤醒源，真正节奏由采集端决定
+    // （processNextFrame 会阻塞等帧）。因此 interval 必须短于相机周期，否则轮次
+    // 不足直接掉帧：33ms 请求实测约 37ms > 相机 32ms 周期 → 只有 21fps。
+    // 另须用 PreciseTimer —— CoarseTimer 走 WM_TIMER，被 Windows 15.6ms 时钟
+    // 粒度量化，33ms 会被推到约 47ms（21fps）。
+    // 视频模式不受此约束（文件读不阻塞等帧），interval 直接决定回放速度。
+    int interval = isVideoMode_ ? std::max(1, (int)(1000.0 / videoFps_)) : 20;
     processTimer_ = new QTimer(this);
-    processTimer_->setTimerType(Qt::CoarseTimer);
+    processTimer_->setTimerType(Qt::PreciseTimer);
     connect(processTimer_, &QTimer::timeout, this, &DetectionWorker::processNextFrame);
     processTimer_->start(interval);
 
@@ -299,7 +303,6 @@ void DetectionWorker::processNextFrame()
     if (!running_) return;
 
     // 1. Acquire frame
-    auto t1 = std::chrono::steady_clock::now();
     if (isVideoMode_ && videoCapture_) {
         if (!videoCapture_->read(frameA_) || frameA_.empty()) {
             // Rewind
@@ -309,7 +312,9 @@ void DetectionWorker::processNextFrame()
             return;
         }
     } else if (captureThreadA_) {
-        if (!captureThreadA_->read(frameA_, subIdA_, 1)) {
+        // 超时须长于相机周期（约 32ms），否则轮询早到时该轮空转跳过；
+        // 又须有限：stop() 是 BlockingQueued 到本线程的，会等这一读返回。
+        if (!captureThreadA_->read(frameA_, subIdA_, 40)) {
             // No frame available this tick — try again next timer tick
             return;
         }
@@ -461,8 +466,15 @@ void DetectionWorker::processNextFrame()
     apriltag_detections_destroy(dets);
 
     // 6. Emit frame to GUI
-    QImage qimg = matToQImage(frameA_);
-    emit frameReady(qimg);
+    //    跨线程信号默认排队且无上限：绘制慢时（大分辨率 / 大 3D 窗口 / 机器忙）
+    //    队列会持续积压 —— 内存涨、画面延迟越跑越大，而系统栏 FPS 照常（它量的是
+    //    检测线程，不是显示侧）。故用一次性在途标志做背压：上一帧还没被显示侧消费
+    //    就丢掉本帧，只保留最新的。丢的只是显示帧，不影响检测/融合/制导/CSV。
+    //    标志由 MainWindow::onFrameReady 回调 frameAcknowledged() 解除 —— 该槽跑在
+    //    GUI 事件循环上，paintEvent 阻塞时循环不转，标志保持开着，正好反映显示侧负载。
+    bool expected = false;
+    if (frameInFlight_.compare_exchange_strong(expected, true))
+        emit frameReady(matToQImage(frameA_));
 
     // 7. Update status
     DetectionStatus s;

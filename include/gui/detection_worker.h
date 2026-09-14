@@ -110,6 +110,10 @@ public:
     explicit DetectionWorker(QObject* parent = nullptr);
     ~DetectionWorker() override;
 
+    // 显示侧消费完一帧后回调，解除 frameReady 的在途标志（背压，见发射处注释）。
+    // 直接写 atomic，可从 GUI 线程安全调用。
+    void frameAcknowledged() { frameInFlight_.store(false); }
+
 public slots:
     void start(const DetectionConfig& config);
     void stop();
@@ -179,6 +183,8 @@ private:
 
     // ── Thread safety ──
     std::atomic<bool> running_{false};
+    // 上一帧是否仍未被显示侧消费（跨线程背压）
+    std::atomic<bool> frameInFlight_{false};
     mutable QMutex statusMutex_;
     DetectionStatus currentStatus_;
 

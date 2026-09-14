@@ -714,6 +714,10 @@ void MainWindow::onFrameReady(const QImage& frame)
     // and the flight monitor PiP); hidden widgets just don't repaint.
     if (videoWidgetA_) videoWidgetA_->displayFrame(frame);
     if (flightCamPiP_) flightCamPiP_->displayFrame(frame);
+
+    // 解除 worker 的 frameReady 在途标志（背压）。本槽只在 GUI 事件循环空闲时运行，
+    // 故 paintEvent 拖慢时标志持续为真，worker 自动丢显示帧而不再积压队列。
+    if (worker_) worker_->frameAcknowledged();
 }
 
 void MainWindow::onStatusChanged(const DetectionStatus& status)
