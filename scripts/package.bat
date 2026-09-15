@@ -8,11 +8,11 @@ set "VERSION=2.0"
 
 echo.
 echo ========================================
-echo   apriltag_vision_guidance æ‰“åŒ…å·¥å…· v%VERSION%
+echo   apriltag_vision_guidance ´ò°ü¹¤¾ß v%VERSION%
 echo ========================================
 echo.
 
-:: â”€â”€ Find ISCC.exe â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+:: ©¤©¤ Find ISCC.exe ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 set "ISCC="
 where ISCC.exe >nul 2>&1 && for /f "delims=" %%i in ('where ISCC.exe') do set "ISCC=%%i"
 if not defined ISCC (
@@ -28,41 +28,62 @@ if not defined ISCC (
 if defined ISCC (
     echo [OK]  Inno Setup: !ISCC!
 ) else (
-    echo [WARN] æœªæ‰¾åˆ° Inno Setup â€” ä»…ç”Ÿæˆä¾¿æºç‰ˆç›®å½•
-    echo       ä¸‹è½½: https://jrsoftware.org/isdl.php
+    echo [WARN] Î´ÕÒµ½ Inno Setup ¡ª Ìø¹ı°²×°°ü£¬½öÉú³É±ãĞ¯°æÄ¿Â¼/Ñ¹Ëõ°ü
+    echo       ÏÂÔØ: https://jrsoftware.org/isdl.php
 )
 
-:: â”€â”€ Step 1: Build â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-echo.
-echo [1/3] ç¼–è¯‘ Release...
-cmake --build "%BUILD_DIR%" --config Release
-if %errorlevel% neq 0 (echo [ERROR] ç¼–è¯‘å¤±è´¥ & exit /b 1)
-echo       ç¼–è¯‘é€šè¿‡.
+:: VC++ ÔËĞĞ¿âÖ»ÔÚÉèÖÃÁË VCToolsRedistDir Ê±²Å»áËæ°ü²¿Êğ£¨Ğè VS ¿ª·¢ÕßÃüÁîĞĞ£©¡£
+if not defined VCToolsRedistDir (
+    echo [WARN] VCToolsRedistDir Î´ÉèÖÃ ¡ª °üÄÚ½«È±ÉÙ VC++ ÔËĞĞ¿â msvcp140/vcruntime140
+    echo       ÇëÔÚ x64 Native Tools Command Prompt ÖĞÔËĞĞ±¾½Å±¾£¬·ñÔòÓÃ»§»úÆ÷¿ÉÄÜ±¨ DLL È±Ê§
+)
 
-:: â”€â”€ Step 2: Install to staging â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+:: ©¤©¤ Step 1: Configure + build ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 echo.
-echo [2/3] éƒ¨ç½²æ–‡ä»¶...
+echo [1/4] ÅäÖÃ + ±àÒë Release...
+:: ÏÔÊ½ÖØÅäÒ»´Î£ºinstall ¹æÔòÀïµÄ VC++ ÔËĞĞ¿âÂ·¾¶È¡¾öÓÚµ±Ç°»·¾³µÄ
+:: VCToolsRedistDir£¬Ö»ÔÚ configure Ê±ÇóÖµ¡£ÈôÉÏ´ÎÅäÖÃÊ±Ã»Éè¸Ã±äÁ¿£¬
+:: ²»ÖØÅä¾Í»á¾²Ä¬Â©×°ÔËĞĞ¿â¡£
+cmake -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=Release
+if %errorlevel% neq 0 (echo [ERROR] CMake ÅäÖÃÊ§°Ü & exit /b 1)
+cmake --build "%BUILD_DIR%" --config Release
+if %errorlevel% neq 0 (echo [ERROR] ±àÒëÊ§°Ü & exit /b 1)
+echo       ±àÒëÍ¨¹ı.
+
+:: ©¤©¤ Step 2: Install to staging ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
+echo.
+echo [2/4] ²¿ÊğÎÄ¼ş...
 if exist "%STAGING_DIR%" rmdir /s /q "%STAGING_DIR%"
 cmake --install "%BUILD_DIR%" --config Release --prefix "%STAGING_DIR%"
-if %errorlevel% neq 0 (echo [ERROR] cmake --install å¤±è´¥ & exit /b 1)
-echo       éƒ¨ç½²å®Œæˆ: %STAGING_DIR%
+if %errorlevel% neq 0 (echo [ERROR] cmake --install Ê§°Ü & exit /b 1)
+echo       ²¿ÊğÍê³É: %STAGING_DIR%
 
-:: â”€â”€ Step 3: Inno Setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+:: ©¤©¤ Step 3: Portable zip ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
+set "ZIP=%CD%\packaged\apriltag_vision_guidance_v%VERSION%_portable.zip"
+echo.
+echo [3/4] Éú³É±ãĞ¯°æÑ¹Ëõ°ü...
+if exist "%ZIP%" del /q "%ZIP%"
+powershell -NoProfile -Command "Compress-Archive -Path '%STAGING_DIR%\*' -DestinationPath '%ZIP%' -Force"
+if %errorlevel% neq 0 (echo [ERROR] Ñ¹ËõÊ§°Ü & exit /b 1)
+echo       Ñ¹Ëõ°ü: %ZIP%
+
+:: ©¤©¤ Step 4: Inno Setup ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 if not defined ISCC goto :done
 echo.
-echo [3/3] ç”Ÿæˆå®‰è£…åŒ…...
-"%ISCC%" "packaged\setup.iss"
+echo [4/4] Éú³É°²×°°ü...
+"%ISCC%" /DStagingDir="%STAGING_DIR%" /DOutputDir="%CD%\packaged" "packaged\setup.iss"
 if %errorlevel% neq 0 (
-    echo [ERROR] Inno Setup æ‰“åŒ…å¤±è´¥ï¼Œæ£€æŸ¥ä¸Šæ–¹é”™è¯¯ä¿¡æ¯ã€‚
+    echo [ERROR] Inno Setup ´ò°üÊ§°Ü£¬¼ì²éÉÏ·½´íÎóĞÅÏ¢¡£
     exit /b 1
 )
 
 :done
 echo.
 echo ========================================
-echo   æ‰“åŒ…å®Œæˆï¼
-if defined ISCC echo   å®‰è£…åŒ…: packaged\apriltag_vision_guidance_Setup_v%VERSION%.exe
-echo   ä¾¿æºç‰ˆ: %STAGING_DIR%\
+echo   ´ò°üÍê³É£¡
+if defined ISCC echo   °²×°°ü: packaged\apriltag_vision_guidance_Setup_v%VERSION%.exe
+echo   ±ãĞ¯Ñ¹Ëõ°ü: %ZIP%
+echo   ±ãĞ¯°æÄ¿Â¼: %STAGING_DIR%\
 echo ========================================
 echo.
 

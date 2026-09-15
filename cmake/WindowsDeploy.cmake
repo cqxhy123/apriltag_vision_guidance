@@ -120,13 +120,24 @@ function(install_windows_runtime TARGET)
         endif()
     ]])
 
-    # VC++ runtime DLLs (windeployqt may miss them when run from bash).
+    # VC++ runtime DLLs. windeployqt normally brings these along, but it can be
+    # skipped or run from a shell without a full VS env, so copy them too.
+    # Glob the CRT payload dirs directly: the CRT dir is named per toolset
+    # (Microsoft.VC143.CRT / VC145.CRT / ...), and MSVC/<ver> also holds
+    # version-less folders (e.g. "v145") containing only installers. Note
+    # vcvars sets VCToolsRedistDir to ...\VC\Redist\MSVC\<ver>\ already, while
+    # a hand-set value may stop at ...\VC\Redist\ — accept both.
     if(DEFINED ENV{VCToolsRedistDir})
-        file(GLOB _msvc_ver_dirs LIST_DIRECTORIES true "$ENV{VCToolsRedistDir}/MSVC/*")
-        if(_msvc_ver_dirs)
-            list(SORT _msvc_ver_dirs)
-            list(GET _msvc_ver_dirs -1 _latest_msvc_redist)
-            install(DIRECTORY "${_latest_msvc_redist}/onecore/x64/Microsoft.VC143.CRT/"
+        # Backslashes would be emitted verbatim into the generated install
+        # script and parsed as escapes there, so normalize to forward slashes.
+        file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" _crt_root)
+        file(GLOB _crt_dirs LIST_DIRECTORIES true
+             "${_crt_root}/onecore/x64/Microsoft.VC*.CRT"
+             "${_crt_root}/MSVC/*/onecore/x64/Microsoft.VC*.CRT")
+        if(_crt_dirs)
+            list(SORT _crt_dirs COMPARE NATURAL)
+            list(GET _crt_dirs -1 _crt_dir)
+            install(DIRECTORY "${_crt_dir}/"
                 DESTINATION .
                 FILES_MATCHING PATTERN "*.dll"
                 PATTERN "*debug*" EXCLUDE
@@ -139,12 +150,15 @@ function(install_windows_runtime TARGET)
 
     if(_ocv_bin)
         install(CODE [[
+            # Only the release DLL, never the ~127MB *d.dll debug build.
             file(GLOB _dlls "${__AVG_OCV_BIN}/opencv_world*.dll")
+            list(FILTER _dlls EXCLUDE REGEX "d\\.dll$")
             if(_dlls)
                 file(INSTALL ${_dlls} DESTINATION "${CMAKE_INSTALL_PREFIX}")
                 message(STATUS "Copied OpenCV DLLs from ${__AVG_OCV_BIN}")
             endif()
             file(GLOB _ffmpeg "${__AVG_OCV_BIN}/opencv_videoio_ffmpeg*.dll")
+            list(FILTER _ffmpeg EXCLUDE REGEX "d\\.dll$")
             if(_ffmpeg)
                 file(INSTALL ${_ffmpeg} DESTINATION "${CMAKE_INSTALL_PREFIX}")
             endif()

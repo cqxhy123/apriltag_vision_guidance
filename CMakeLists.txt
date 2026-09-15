@@ -122,9 +122,15 @@ install(TARGETS apriltag_vision_guidance RUNTIME DESTINATION .)
 # Deploy Qt / OpenCV / VC++ runtime DLLs at install time.
 install_windows_runtime(apriltag_vision_guidance)
 
-# Copy config and calibration
+# Copy config and calibration. Per-machine artifacts are excluded on purpose:
+# intrinsics (*.yml) and the device registry (devices.txt) belong to the
+# calibrating machine's camera, so a shipped copy would silently mismatch the
+# recipient's hardware. They record their own camera in the calibration wizard.
 install(DIRECTORY config/         DESTINATION config)
-install(DIRECTORY calibration/    DESTINATION calibration)
+install(DIRECTORY calibration/    DESTINATION calibration
+    PATTERN "*.yml" EXCLUDE
+    PATTERN "devices.txt" EXCLUDE
+    PATTERN "images" EXCLUDE)
 
 # Create empty runtime directories
 install(CODE [[

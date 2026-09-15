@@ -1,9 +1,16 @@
+; 打包脚本 scripts/package.bat 会通过 /D 传入绝对路径；此处默认值只用于
+; 直接在 Inno Setup 里编译。相对路径按本文件所在目录(packaged/)解析。
+#ifndef StagingDir
+  #define StagingDir "staging"
+#endif
+#ifndef OutputDir
+  #define OutputDir "."
+#endif
+
 #define MyAppName "AprilTag 视觉位姿检测 v2.0"
 #define MyAppVersion "2.0"
 #define MyAppPublisher "BUAA Water Flight Project"
 #define MyAppExeName "apriltag_vision_guidance.exe"
-#define StagingDir "D:\buaa\water_flight_project\code\AprilTag_Test\packaged\staging"
-#define OutputDir "C:\Users\czx20\Desktop"
 
 [Setup]
 AppId={{D4E0C2B1-7A3F-4E8B-9C51-2F6A8B3D5C71}

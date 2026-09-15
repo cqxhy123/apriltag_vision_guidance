@@ -176,9 +176,25 @@ apriltag_vision_guidance/
 cmake --build build_qt --config Release --target agv_core_tests
 ctest --test-dir build_qt -C Release -R agv_core_tests --output-on-failure
 
-# 生成 Inno Setup 安装包（需 Inno Setup 6）
-scripts/package.bat
+# 打包（生成便携版目录 + zip；装了 Inno Setup 6 则额外产出安装包）
+scripts\package.bat
 ```
+
+> **请在 "x64 Native Tools Command Prompt" 中运行 `package.bat`**。VC++ 运行库
+> （`msvcp140` / `vcruntime140` 等）依赖 `VCToolsRedistDir`，普通 cmd 下该变量为空，
+> 产出的包在别人机器上可能报 DLL 缺失。
+
+产物（均在 `packaged/`，已 git-忽略）：
+
+| 产物 | 用途 |
+| --- | --- |
+| `staging/` | 便携版目录，整个拷给别人直接双击 exe 运行 |
+| `apriltag_vision_guidance_v2.0_portable.zip` | 便携版压缩包，直接发这一份即可 |
+| `apriltag_vision_guidance_Setup_v2.0.exe` | 安装包（需本机装 Inno Setup 6，未装则跳过） |
+
+包内含 exe + Qt/OpenCV/VC++ 运行库 + `config/`，**开箱即用**。`calibration/` 有意留空：
+内参和相机索引是逐台机器的，打包时已排除本机标定文件，对方首次运行需在「标定」页
+用自己的相机重新标定并登记设备。
 
 ---
 
