@@ -6,7 +6,7 @@
 #include <QShowEvent>
 
 CalibrationDialog::CalibrationDialog(const QString& deviceKey, QWidget* parent)
-    : QDialog(parent), deviceKey_(deviceKey)
+    : QDialog(parent)
 {
     setWindowTitle("摄像头标定");
     setMinimumSize(700, 620);
@@ -22,17 +22,11 @@ CalibrationDialog::CalibrationDialog(const QString& deviceKey, QWidget* parent)
     buttonBox_ = new QDialogButtonBox(this);
     root->addWidget(buttonBox_);
 
+    // 包装层只负责底栏按钮；标定结果由向导自己写盘 + 回写登记表。
     connect(wiz_, &CalibrationWizardWidget::calibrationSaved,
-            this, [this](const QString& path) {
-                savedPath_ = path;
-                deviceKey_ = wiz_->targetDeviceKey();
-                setupButtonsCalibrated();
-            });
+            this, [this]() { setupButtonsCalibrated(); });
     connect(wiz_, &CalibrationWizardWidget::collectingReset,
-            this, [this]() {
-                savedPath_.clear();
-                setupButtonsInitial();
-            });
+            this, [this]() { setupButtonsInitial(); });
 
     setupButtonsInitial();
 }

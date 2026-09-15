@@ -152,6 +152,12 @@ bool FlightView::resolve(const FlightChannel& def, double& out) const
     else if (def.key == "roll") { if (validPose) { out = snap_->fused_roll_deg;   return true; } }
     else if (def.key == "pitch"){ if (validPose) { out = snap_->fused_pitch_deg;  return true; } }
     else if (def.key == "yaw")  { if (validPose) { out = snap_->fused_yaw_deg;    return true; } }
+    else if (def.key == "vx")   { if (validPose) { out = snap_->fused_vx_mps;     return true; } }
+    else if (def.key == "vy")   { if (validPose) { out = snap_->fused_vy_mps;     return true; } }
+    // 制导输出：pid_valid 为真即显示（含视觉丢失回中期间，此时数值正在按速率归零）
+    else if (def.key == "pid_roll") { if (snap_->pid_valid) { out = snap_->pid_roll_deg;  return true; } }
+    else if (def.key == "pid_pitch"){ if (snap_->pid_valid) { out = snap_->pid_pitch_deg; return true; } }
+    else if (def.key == "pid_yaw")  { if (snap_->pid_valid) { out = snap_->pid_yaw_deg;   return true; } }
     return false;
 }
 

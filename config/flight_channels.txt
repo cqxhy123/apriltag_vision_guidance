@@ -28,8 +28,16 @@ y       Y      m  2  0  1
 z       Z      m  2  0  1
 tags    标签   个  0  0  1
 
+# ---- 制导输出（目标姿态角，PID 启用时才有值）----
+pid_roll   目标横滚  °  1  0  1
+pid_pitch  目标俯仰  °  1  0  1
+pid_yaw    目标偏航  °  1  0  1
+
 # ---- 默认隐藏的可用通道（把 enabled 改 1 即可显示） ----
 roll    横滚   °  1  0  0
 pitch   俯仰   °  1  0  0
+yaw     偏航   °  1  0  0
+vx      前向速  m/s 2  0  0     # 融合相对速度（机体 FRD），调 kd 时看它干不干净
+vy      右向速  m/s 2  0  0
 fps     FPS   帧/s 0  0  0
 rpe     RPE   px  1  0  0

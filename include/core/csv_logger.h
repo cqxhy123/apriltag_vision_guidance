@@ -61,7 +61,9 @@ class CsvLogger {
             << pd.fused_t[0] << "," << pd.fused_t[1] << "," << pd.fused_t[2] << ","
             << pd.fused_q[0] << "," << pd.fused_q[1] << "," << pd.fused_q[2] << "," << pd.fused_q[3] << ","
             << pd.fused_euler_deg[0] << "," << pd.fused_euler_deg[1] << "," << pd.fused_euler_deg[2] << ","
-            << pd.total_tags << "," << pd.total_area << "," << pd.fused_distance << "\n";
+            << pd.total_tags << "," << pd.total_area << "," << pd.fused_distance << ","
+            << pd.fused_vel_mps[0] << "," << pd.fused_vel_mps[1] << "," << pd.fused_vel_mps[2] << ","
+            << pd.pid_target_deg[0] << "," << pd.pid_target_deg[1] << "," << pd.pid_target_deg[2] << "\n";
     }
 
 public:

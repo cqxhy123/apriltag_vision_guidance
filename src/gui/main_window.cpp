@@ -951,6 +951,7 @@ void MainWindow::saveSettings()
     // Filter working params — survive restarts (config file stays the factory baseline)
     s.setValue("filterAlphaMin",     workFilter_.alpha_min);
     s.setValue("filterAlphaMax",     workFilter_.alpha_max);
+    s.setValue("filterVelAlpha",     workFilter_.vel_alpha);
     s.setValue("filterRefArea",      workFilter_.ref_area);
     s.setValue("filterResetN",       workFilter_.reset_n);
     s.setValue("filterWarmupN",      workFilter_.warmup_n);
@@ -961,7 +962,8 @@ void MainWindow::saveSettings()
     // PID (视觉制导)
     s.setValue("pidEnabled",   workFilter_.pid.enabled);
     s.setValue("pidStandoff",  workFilter_.pid.standoff_m);
-    s.setValue("pidDeadband",  workFilter_.pid.deadband_m);
+    s.setValue("pidFadeDegPerS", workFilter_.pid.fade_deg_per_s);
+    s.setValue("pidVelLimitMps", workFilter_.pid.vel_limit_mps);
     s.setValue("pidRollKp",    workFilter_.pid.roll.kp);
     s.setValue("pidRollKi",    workFilter_.pid.roll.ki);
     s.setValue("pidRollKd",    workFilter_.pid.roll.kd);
@@ -995,6 +997,7 @@ void MainWindow::loadSettings()
     // Restore filter working params (default to the factory baseline read earlier)
     workFilter_.alpha_min  = s.value("filterAlphaMin",     workFilter_.alpha_min).toDouble();
     workFilter_.alpha_max  = s.value("filterAlphaMax",     workFilter_.alpha_max).toDouble();
+    workFilter_.vel_alpha  = s.value("filterVelAlpha",     workFilter_.vel_alpha).toDouble();
     workFilter_.ref_area   = s.value("filterRefArea",      workFilter_.ref_area).toDouble();
     workFilter_.reset_n    = s.value("filterResetN",       workFilter_.reset_n).toInt();
     workFilter_.warmup_n   = s.value("filterWarmupN",      workFilter_.warmup_n).toInt();
@@ -1006,7 +1009,8 @@ void MainWindow::loadSettings()
     // PID (视觉制导) — 缺省回落到 config/filter_config.txt 基线
     workFilter_.pid.enabled = s.value("pidEnabled",  workFilter_.pid.enabled).toBool();
     workFilter_.pid.standoff_m = s.value("pidStandoff", workFilter_.pid.standoff_m).toDouble();
-    workFilter_.pid.deadband_m = s.value("pidDeadband", workFilter_.pid.deadband_m).toDouble();
+    workFilter_.pid.fade_deg_per_s = s.value("pidFadeDegPerS", workFilter_.pid.fade_deg_per_s).toDouble();
+    workFilter_.pid.vel_limit_mps = s.value("pidVelLimitMps", workFilter_.pid.vel_limit_mps).toDouble();
     workFilter_.pid.roll.kp  = s.value("pidRollKp",  workFilter_.pid.roll.kp).toDouble();
     workFilter_.pid.roll.ki  = s.value("pidRollKi",  workFilter_.pid.roll.ki).toDouble();
     workFilter_.pid.roll.kd  = s.value("pidRollKd",  workFilter_.pid.roll.kd).toDouble();

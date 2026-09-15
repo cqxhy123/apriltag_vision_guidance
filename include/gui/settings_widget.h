@@ -74,6 +74,7 @@ private:
 
     // ── UI controls ───────────────────────────────────────────────────
     QDoubleSpinBox *alphaMin_ = nullptr, *alphaMax_ = nullptr, *refArea_ = nullptr;
+    QDoubleSpinBox *velAlpha_ = nullptr;   // 速度平滑系数（制导 D 项的噪声旋钮）
     QDoubleSpinBox *maxRpe_ = nullptr, *roiMargin_ = nullptr;
     QSpinBox       *resetN_ = nullptr, *warmupN_ = nullptr, *roiFF_ = nullptr;
     QDoubleSpinBox *quadDec_ = nullptr;
@@ -84,7 +85,7 @@ private:
     QCheckBox      *pidEnable_ = nullptr;
     QWidget        *pidBody_ = nullptr;   // 参数容器：未勾选时整体灰化
     QLabel         *pidHint_ = nullptr;   // 映射/未启用 说明，随勾选切换
-    QDoubleSpinBox *pidStandoff_ = nullptr, *pidDeadband_ = nullptr;
+    QDoubleSpinBox *pidStandoff_ = nullptr, *pidFade_ = nullptr, *pidVelLimit_ = nullptr;
     QDoubleSpinBox *rollKp_=nullptr,*rollKi_=nullptr,*rollKd_=nullptr,*rollLim_=nullptr;
     QDoubleSpinBox *pitchKp_=nullptr,*pitchKi_=nullptr,*pitchKd_=nullptr,*pitchLim_=nullptr;
     QDoubleSpinBox *yawKp_=nullptr,*yawKi_=nullptr,*yawKd_=nullptr,*yawLim_=nullptr;

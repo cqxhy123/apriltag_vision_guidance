@@ -134,7 +134,9 @@ private:
     void startSerialRetryTimer();
     void applyLinkState(DetectionStatus& s);
     DetectionSnapshot buildSnapshot(const std::vector<TagPose>& poses, const FusedPose& fused,
-                                    const DecomposedPose* pose = nullptr) const;
+                                    const DecomposedPose* pose = nullptr,
+                                    const PidGuidance::Output* pid = nullptr,
+                                    const cv::Vec3d& velBody = cv::Vec3d(0, 0, 0)) const;
     QImage matToQImage(const cv::Mat& mat);
 
 private slots:
@@ -178,8 +180,13 @@ private:
 
     // ── 视觉制导（目标姿态角下行）──
     PidGuidance pidGuidance_;
-    AttitudeTarget lastTarget_;            // 丢失时保持的上一目标角
-    int64_t lastGuidanceMs_ = 0;           // PID dt 时间戳 (ms)
+    AttitudeTarget lastTarget_;            // 最近一次下发的目标姿态角
+    int64_t lastFrameMs_ = 0;              // 上一帧时间戳 (ms)。逐帧更新（不只在有效帧），
+                                           // 否则重捕首帧的间隔会跨整个丢失期
+    // 制导是否已经介入过：首次锁定前不发任何目标帧（保持原行为）。否则一旦打开
+    // PID 而还没看到标签，回中分支会每帧下发 "valid=1, 角度=0"，等于告诉飞控
+    // 「权威指令：回水平」，而实际什么都不知道。
+    bool guidanceEngaged_ = false;
 
     // ── Thread safety ──
     std::atomic<bool> running_{false};

@@ -129,8 +129,10 @@ void DetectionWorker::start(const DetectionConfig& config)
     // Init multi-tag fusion + temporal filter
     fusionPipeline_ = std::make_unique<FusionPipeline>(filterConfig_);
     pidGuidance_.configure(filterConfig_.pid);
+    pidGuidance_.reset();             // configure 保留上次输出（热更用），启动需从零开始
     lastTarget_ = AttitudeTarget{};   // 重置保持目标
-    lastGuidanceMs_ = 0;
+    lastFrameMs_ = 0;
+    guidanceEngaged_ = false;         // 首次锁定前不发目标帧
 
     // Open capture
     if (isVideoMode_) {
@@ -379,8 +381,24 @@ void DetectionWorker::processNextFrame()
 
     // 融合位姿一次性分解（相机系 + FRD 平移），供 显示/CSV/制导/快照 共享
     DecomposedPose dp;
+    const bool poseUsable = fused.valid
+        && fused.T_pltf_in_cam.rows == 4 && fused.T_pltf_in_cam.cols == 4
+        && fused.T_pltf_in_cam.type() == CV_64F;
 
-    if (fused.valid && fused.T_pltf_in_cam.rows == 4 && fused.T_pltf_in_cam.cols == 4 && fused.T_pltf_in_cam.type() == CV_64F) {
+    // 帧间隔逐帧更新（不只在有效帧）：相机周期与检测成败无关，且若只在有效帧
+    // 更新，重捕首帧的间隔会跨整个丢失期 —— 拿去换算速度会放大数倍，喂进 D 项
+    // 就是一记冲击。
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0_).count();
+    double frameDt = (lastFrameMs_ > 0) ? (double)(nowMs - lastFrameMs_) / 1000.0 : 0.033;
+    lastFrameMs_ = nowMs;
+    if (frameDt <= 0.0) frameDt = 0.033;
+    if (frameDt > 0.25) frameDt = 0.25;
+
+    cv::Vec3d velBody(0, 0, 0);
+    PidGuidance::Output pidOut;
+
+    if (poseUsable) {
 
         {
             Mat Rf, tf;
@@ -397,37 +415,41 @@ void DetectionWorker::processNextFrame()
         // 绘制平台中心点（用于 GUI 显示）—— 标注需相机系投影，保持用 fused 原矩阵
         draw_platform_center(frameA_, fused, K_, D_, maxTagSize_ * 0.6);
 
-        // 视觉制导 PID → 目标姿态角（MSG_GUIDANCE_TARGET，13B，取代原 MSG_VISION 位置帧）
-        if (transmitter_ && enableSerial_ && filterConfig_.pid.enabled) {
-            int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - t0_).count();
-            double dt = (lastGuidanceMs_ > 0) ? (double)(nowMs - lastGuidanceMs_) / 1000.0
-                                              : 0.033;
-            lastGuidanceMs_ = nowMs;
-            if (dt <= 0.0) dt = 0.033;
-            if (dt > 0.25) dt = 0.25;
+        // 融合速度 → 机体 FRD (m/s)。vel_cam_per_frame 的单位是 **m/帧**，
+        // 换算必须除以帧间隔；幅值钳位作为兜底（离群尖峰 × kd 是直接进指令的）。
+        velBody = camera_to_body_frd(fused.vel_cam_per_frame) / frameDt;
+        const double vlim = filterConfig_.pid.vel_limit_mps;
+        const double vmag = cv::norm(velBody);
+        if (vlim > 0.0 && vmag > vlim) velBody *= (vlim / vmag);
 
+        // 视觉制导 PID → 目标姿态角（MSG_GUIDANCE_TARGET，13B，取代原 MSG_VISION 位置帧）
+        // 与串口是否连着无关：台架调试不开串口也要能在飞行页看到输出。
+        if (filterConfig_.pid.enabled) {
             PidGuidance::Input in;
             in.px = dp.pos_body(0);
             in.py = dp.pos_body(1);
-            in.pz = dp.pos_body(2);
+            in.vx = velBody(0);
+            in.vy = velBody(1);
             in.platform_yaw_deg = dp.euler_deg[2];   // 正对基准近似；yaw 通道默认 Kp=0
-            in.dt_s = dt;
+            in.dt_s = frameDt;
             in.valid = true;
             in.predicted = fused.predicted;
 
-            PidGuidance::Output out = pidGuidance_.update(in);
-            lastTarget_.roll_deg  = out.roll_deg;
-            lastTarget_.pitch_deg = out.pitch_deg;
-            lastTarget_.yaw_deg   = out.yaw_deg;
-            lastTarget_.valid     = out.valid;
-            lastTarget_.predicted = out.predicted;
-            transmitter_->sendTarget(lastTarget_);
+            pidOut = pidGuidance_.update(in);
+            guidanceEngaged_ = true;
+            if (transmitter_ && enableSerial_) {
+                lastTarget_.roll_deg  = (float)pidOut.roll_deg;
+                lastTarget_.pitch_deg = (float)pidOut.pitch_deg;
+                lastTarget_.yaw_deg   = (float)pidOut.yaw_deg;
+                lastTarget_.valid     = pidOut.valid;
+                lastTarget_.predicted = pidOut.predicted;
+                lastTarget_.fading    = pidOut.fading;
+                transmitter_->sendTarget(lastTarget_);
+            }
         }
 
         // CSV 日志
-        int64_t ts = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - t0_).count();
+        int64_t ts = nowMs;
 
         for (auto& tp : poses) {
             Vec4d qi = mat_to_quat(tp.R_tag_in_cam);
@@ -447,19 +469,36 @@ void DetectionWorker::processNextFrame()
             pd.total_tags = fused.tag_count;
             pd.total_area = fused.total_area;
             pd.fused_distance = fused.distance;
+            pd.fused_vel_mps = velBody;
+            pd.pid_target_deg = Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_deg);
             csvLogger_.write(pd);
         }
     }
 
-    // 彻底丢失（无有效位姿）：保持上次目标角，仅清 valid 位告知飞控悬停保持
-    if (transmitter_ && enableSerial_ && filterConfig_.pid.enabled
-        && !fused.valid) {
-        lastTarget_.valid = false;
-        transmitter_->sendTarget(lastTarget_);
+    // 视觉丢失 / 位姿不可用：让 PID 按配置速率把目标角回中并继续下发，而不是
+    // 冻结上次指令（飞机会一直朝旧方向修正、越修越偏）。回中帧以 valid=1 +
+    // fading=1 下发 —— 见 PidGuidance::update 里对 valid 语义的说明。
+    // 注意这是「滑行」而非「刹停」：姿态归零 = 横向力归零，飞机保持最后的
+    // 相对速度漂移，需靠遥控接手。
+    // guidanceEngaged_ 门控：首次锁定前不发帧。
+    if (!poseUsable && filterConfig_.pid.enabled && guidanceEngaged_) {
+        PidGuidance::Input in;
+        in.dt_s = frameDt;
+        in.valid = false;
+        pidOut = pidGuidance_.update(in);
+        if (transmitter_ && enableSerial_) {
+            lastTarget_.roll_deg  = (float)pidOut.roll_deg;
+            lastTarget_.pitch_deg = (float)pidOut.pitch_deg;
+            lastTarget_.yaw_deg   = (float)pidOut.yaw_deg;
+            lastTarget_.valid     = pidOut.valid;
+            lastTarget_.predicted = false;
+            lastTarget_.fading    = pidOut.fading;
+            transmitter_->sendTarget(lastTarget_);
+        }
     }
 
     // Emit detection data snapshot for UI panels (3D scene / flight data page)
-    DetectionSnapshot snapForEmit = buildSnapshot(poses, fused, &dp);
+    DetectionSnapshot snapForEmit = buildSnapshot(poses, fused, &dp, &pidOut, velBody);
     emit detectionDataReady(snapForEmit);
 
     // 5. Free detection results
@@ -514,17 +553,24 @@ void DetectionWorker::processNextFrame()
 
 DetectionSnapshot DetectionWorker::buildSnapshot(
     const std::vector<TagPose>& poses, const FusedPose& fused,
-    const DecomposedPose* dp) const
+    const DecomposedPose* dp, const PidGuidance::Output* pid,
+    const cv::Vec3d& velBody) const
 {
     DetectionSnapshot snap;
-    snap.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - t0_).count();
     snap.tag_count = fused.tag_count;
     snap.fps = currentFps_;
     snap.fused_valid = fused.valid;
     snap.fused_predicted = fused.predicted;
     snap.fused_distance_m = fused.distance;
-    snap.fused_total_area_px = fused.total_area;
+    snap.fused_vx_mps = velBody(0);
+    snap.fused_vy_mps = velBody(1);
+    if (pid) {
+        snap.pid_roll_deg  = pid->roll_deg;
+        snap.pid_pitch_deg = pid->pitch_deg;
+        snap.pid_yaw_deg   = pid->yaw_deg;
+        // Output::enabled == 本帧真的调用了 update()（关闭时为默认构造，false）
+        snap.pid_valid     = pid->enabled;
+    }
 
     if (fused.valid && fused.T_pltf_in_cam.rows == 4 && fused.T_pltf_in_cam.cols == 4 && fused.T_pltf_in_cam.type() == CV_64F) {
         cv::Mat R;
@@ -579,7 +625,14 @@ void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
     if (fusionPipeline_) {
         fusionPipeline_->updateConfig(fc);
     }
-    pidGuidance_.configure(fc.pid);   // PID 参数热更新
+    pidGuidance_.configure(fc.pid);   // PID 参数热更新（保留上次输出，不产生指令跳变）
+    // 关掉制导即视为退出介入：重新打开时回到"首次锁定前不发帧"，而不是拿
+    // 关闭前的陈旧指令角当回中起点。
+    if (!fc.pid.enabled) {
+        pidGuidance_.reset();
+        guidanceEngaged_ = false;
+        lastTarget_ = AttitudeTarget{};
+    }
 }
 
 // ─── Cleanup ───────────────────────────────────────────────────────

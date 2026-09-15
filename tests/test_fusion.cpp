@@ -149,3 +149,46 @@ TEST(fusion_pipeline_predicts_through_short_dropout_then_gives_up)
     CHECK(!gone.valid);
     CHECK(!gone.predicted);
 }
+
+// 融合速度的单位是 **m/帧**（相机系），不是 m/s —— 制导侧要除以帧间隔才是
+// 速度。这里用 vel_alpha=1.0 关掉平滑，直接验证原始差分与单位。
+TEST(fusion_pipeline_velocity_is_per_frame_not_per_second)
+{
+    FilterConfig fc;
+    fc.alpha_min = 0.5; fc.alpha_max = 0.5;
+    fc.vel_alpha = 1.0;   // 不平滑 → vel_sm 即原始每帧差分
+    fc.ref_area = 1.0;
+    fc.reset_n = 1000;
+    fc.warmup_n = 3;
+
+    FusionPipeline pipe(fc);
+    FusedPose r1 = pipe.process({ makePose(0, 0, 1.0, 100.0) });   // init
+    CHECK_NEAR(r1.vel_cam_per_frame[2], 0.0, 1e-12);   // 首帧无差分
+
+    FusedPose r2 = pipe.process({ makePose(0, 0, 1.1, 100.0) });
+    CHECK_NEAR(r2.vel_cam_per_frame[2], 0.1, 1e-9);    // 0.1 m / 帧
+}
+
+// t_raw_prev 只在有效帧更新，所以跨丢标的差分必须按实际间隔帧数归一，
+// 否则重捕首帧的速度会被高估约 (丢失帧数+1) 倍 —— 喂进制导 D 项是一记冲击。
+TEST(fusion_pipeline_reacquire_velocity_not_spiked)
+{
+    FilterConfig fc;
+    fc.alpha_min = 0.5; fc.alpha_max = 0.5;
+    fc.vel_alpha = 1.0;
+    fc.ref_area = 1.0;
+    fc.reset_n = 1000;   // 不触发暖启动，确保测的是差分归一而非位置 alpha 渐升
+    fc.warmup_n = 3;
+
+    FusionPipeline pipe(fc);
+    (void)pipe.process({ makePose(0, 0, 1.0, 100.0) });   // init, t_raw_prev = 1.0
+    (void)pipe.process({ makePose(0, 0, 1.1, 100.0) });   // 每帧 +0.1
+
+    for (int i = 0; i < 3; ++i) (void)pipe.process({});   // 丢 3 帧（预测窗口内）
+
+    // 重捕：位置又前进了 0.4 = 4 帧 × 0.1。不归一会得到 0.4（4 倍尖峰）。
+    FusedPose r = pipe.process({ makePose(0, 0, 1.5, 100.0) });
+    CHECK(r.valid);
+    CHECK(!r.predicted);
+    CHECK_NEAR(r.vel_cam_per_frame[2], 0.1, 1e-9);
+}

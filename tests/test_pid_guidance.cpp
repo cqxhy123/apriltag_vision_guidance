@@ -8,7 +8,6 @@ static PidConfig cfgWith(double rollKp)
     PidConfig c;
     c.enabled = true;
     c.standoff_m = 1.5;
-    c.deadband_m = 0.03;
     c.roll.kp = rollKp;
     c.pitch.kp = rollKp;
     c.yaw.kp = 0.0;          // 偏航通道默认停用
@@ -49,17 +48,20 @@ TEST(pid_proportional_mapping)
     CHECK(out.pitch_deg == 1.0);
     CHECK(out.yaw_deg == 0.0);         // kp=0
     CHECK(out.enabled);
+    CHECK(out.valid);
+    CHECK(!out.fading);
 }
 
-TEST(pid_deadband_zeroes_small_errors)
+// 死区已移除：小误差也必须照常产生指令，否则定位精度被卡在死区宽度上。
+TEST(pid_no_deadband_small_error_still_acts)
 {
     PidGuidance pid;
     pid.configure(cfgWith(2.0));
     PidGuidance::Input in = sample();
     in.px = 1.5;                       // 精确 D → 误差 0
-    in.py = 0.01;                      // < deadband 0.03
+    in.py = 0.01;                      // 很小，但不再是死区
     auto out = pid.update(in);
-    CHECK(out.roll_deg == 0.0);
+    CHECK(out.roll_deg == 0.02);       // 0.01 m × 2 deg/m
     CHECK(out.pitch_deg == 0.0);
 }
 
@@ -74,6 +76,111 @@ TEST(pid_clamps_output_limit)
     CHECK(out.roll_deg == 30.0);       // out_limit_deg
 }
 
+// D 项吃实测速度：out = kp·e + kd·ė，其中 ė = vy。
+// 误差正在扩大（vy 与 e 同号）→ D 加大指令；误差正在自行收敛（vy 与 e 反号）
+// → D 减小指令。这是阻尼的定义，也是本改动最需要防的反号回归。
+TEST(pid_velocity_term_provides_damping)
+{
+    PidConfig c = cfgWith(2.0);
+    c.roll.kd = 1.0;
+
+    auto outWithVy = [&](double vy) {
+        PidGuidance pid;
+        pid.configure(c);
+        PidGuidance::Input in = sample();
+        in.py = 0.5;                   // e = +0.5 → P 项 = 1.0
+        in.vy = vy;
+        return pid.update(in).roll_deg;
+    };
+
+    const double noVel = outWithVy(0.0);
+    const double speeding = outWithVy(+0.5);   // 误差在扩大
+    const double damping = outWithVy(-0.5);    // 误差在自行收敛
+
+    CHECK_NEAR(noVel, 1.0, 1e-9);
+    CHECK(speeding > noVel);           // D 强化：1.0 + 0.5
+    CHECK(damping < noVel);            // D 抑制：1.0 − 0.5
+    CHECK_NEAR(speeding, 1.5, 1e-9);
+    CHECK_NEAR(damping,  0.5, 1e-9);
+}
+
+// 视觉丢失：按速率回中，不是瞬时归零、也不是冻结上次指令。
+TEST(pid_loss_fades_to_zero_at_configured_rate)
+{
+    PidConfig c = cfgWith(40.0);       // py=0.5 → 20°
+    c.fade_deg_per_s = 30.0;
+    c.roll.out_limit_deg = 45.0;
+
+    PidGuidance pid;
+    pid.configure(c);
+
+    PidGuidance::Input in = sample();
+    in.dt_s = 0.1;
+    in.py = 0.5;
+    CHECK_NEAR(pid.update(in).roll_deg, 20.0, 1e-9);
+
+    in.valid = false;                  // 丢失
+    auto f1 = pid.update(in);
+    CHECK(f1.fading);
+    CHECK(f1.valid);                   // 回中帧仍是权威指令（见 PidGuidance::update）
+    CHECK_NEAR(f1.roll_deg, 17.0, 1e-9);   // 20 − 30·0.1，不是瞬时归零
+
+    // 继续丢失 → 单调降到 0，且不越界
+    double prev = f1.roll_deg;
+    for (int i = 0; i < 20; ++i) {
+        auto f = pid.update(in);
+        CHECK(f.roll_deg <= prev + 1e-9);
+        CHECK(f.roll_deg >= 0.0);
+        prev = f.roll_deg;
+    }
+    CHECK(prev == 0.0);
+}
+
+// 配置是运行中热更的：清掉指令量会让目标角跳变，而飞控姿态外环的 D 项作用在
+// 误差差分上，会把这一跳变成一次角速度冲击。故 configure() 必须保留上次输出。
+TEST(pid_configure_keeps_last_output_no_step)
+{
+    PidConfig c = cfgWith(40.0);
+    c.fade_deg_per_s = 30.0;
+    c.roll.out_limit_deg = 45.0;
+
+    PidGuidance pid;
+    pid.configure(c);
+
+    PidGuidance::Input in = sample();
+    in.dt_s = 0.1;
+    in.py = 0.5;
+    CHECK_NEAR(pid.update(in).roll_deg, 20.0, 1e-9);
+
+    pid.configure(c);                  // 热更（参数不变）
+    in.valid = false;
+    auto out = pid.update(in);
+    CHECK_NEAR(out.roll_deg, 17.0, 1e-9);   // 从 20 继续回中，而不是从 0 起跳
+}
+
+// 外推帧的位置是模型推出来的，拿它积分会被绕上去 —— 只跑 P/D。
+TEST(pid_predicted_frames_skip_integration)
+{
+    PidConfig c;
+    c.enabled = true;
+    c.standoff_m = 1.5;
+    c.roll.kp = 0.0; c.roll.kd = 0.0; c.roll.ki = 1.0;
+    c.roll.out_limit_deg = 30.0;
+
+    PidGuidance pid;
+    pid.configure(c);
+
+    PidGuidance::Input in = sample();
+    in.dt_s = 0.1;
+    in.py = 1.0;
+    in.predicted = false;
+    CHECK_NEAR(pid.update(in).roll_deg, 0.1, 1e-9);   // integ = 1.0·0.1
+
+    in.predicted = true;
+    CHECK_NEAR(pid.update(in).roll_deg, 0.1, 1e-9);   // 积分未再累积
+}
+
+// 丢失不清积分就够了，但恢复后应从干净状态起步（无残留积分堆积）。
 TEST(pid_lost_resets_no_integral_windup)
 {
     PidConfig c = cfgWith(2.0);
@@ -86,11 +193,9 @@ TEST(pid_lost_resets_no_integral_windup)
     pid.update(in);                    // 积分累积
     in.valid = false;                  // 彻底丢失
     auto out = pid.update(in);
-    CHECK(!out.valid);
-    CHECK(out.roll_deg == 0.0);
-
-    in.valid = true;                   // 恢复：应从干净状态起步
+    CHECK(out.fading);
+    // 丢失帧同步清零积分，故恢复后首帧输出 = kp·err + ki·(err·dt)，无残留堆积
+    in.valid = true;
     auto out2 = pid.update(in);
-    // 首帧输出 = kp·err + ki·(err·dt) = 1.0 + 0.0165（无上段积分残留堆积）
     CHECK(out2.roll_deg > 1.0 && out2.roll_deg < 1.02);
 }

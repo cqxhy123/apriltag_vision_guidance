@@ -37,6 +37,7 @@ static const char* paramTip(const QString& key)
     static const QHash<QString, const char*> tips = {
         {"alpha_min",   "EWMA 平滑系数下限 (0~1)。置信度低时偏向此值——更平滑、抗抖动。"},
         {"alpha_max",   "EWMA 平滑系数上限 (0~1)。置信度高时接近此值——响应更快。"},
+        {"vel_alpha",   "速度平滑系数 (0~1)。速度是原始位置的差分、噪声大；调大跟得快但 D 项会被噪声驱动，调小平滑但滞后。同时影响丢失外推的位移增量。"},
         {"ref_area",    "置信度归一化参考面积(px)。置信度 = min(1, 标签总面积/ref_area)。越大越保守。"},
         {"reset_n",     "连续丢失多少帧后触发滤波器暖启动复位。"},
         {"warmup_n",    "重新捕获后 alpha 渐升(恢复到正常平滑)所需帧数。"},
@@ -48,18 +49,19 @@ static const char* paramTip(const QString& key)
         {"refine_edges",    "是否细化标签边缘解算精度（OFF 更快）。"},
         {"pid_enabled",  "总开关：勾选后检测运行时下行目标姿态角帧(MSG_GUIDANCE_TARGET, 13B)。"},
         {"pid_standoff", "期望悬停距离 D(m)：pitch 通道误差 = px − D，维持相机离竖直板 D 米。"},
-        {"pid_deadband", "位置误差死区(m)：误差小于此值输出归零，中心附近防抖、容忍小幅误差。"},
-        {"pid_roll_kp",  "横滚通道 Kp(deg/m)：由 平台右向偏移 py → 目标横滚。方向反则取负。"},
-        {"pid_roll_ki",  "横滚通道 Ki(deg/(m·s))，消除稳态横向偏差。"},
-        {"pid_roll_kd",  "横滚通道 Kd(deg/(m/s))，抑制抖动。"},
+        {"pid_fade",     "视觉丢失时目标角回中速率(°/s)。注意是滑行不是刹停：姿态归零 = 横向力归零，飞机会保持最后的相对速度漂移，需靠遥控接手。"},
+        {"pid_vel_limit","送入 D 项的速度幅值上限(m/s)，防离群尖峰。速度是原始位置的差分、噪声大，先看飞行页 vx/vy 再定。"},
+        {"pid_roll_kp",  "横滚通道 Kp(deg/m)：由 平台右向偏移 py → 目标横滚。方向反则取负 —— 必须 Kp 与 Kd 同时翻，D 是相加项不是乘 Kp。"},
+        {"pid_roll_ki",  "横滚通道 Ki(deg/(m·s))，消除稳态横向偏差。外推帧不积分。"},
+        {"pid_roll_kd",  "横滚通道 Kd(deg/(m/s))：吃实测右向相对速度 vy，为双积分器提供阻尼。速度噪声大，从小值起调。"},
         {"pid_roll_lim", "横滚通道输出目标角限幅(°)。"},
-        {"pid_pitch_kp", "俯仰通道 Kp(deg/m)：由 距离误差 px−D → 目标俯仰。方向反则取负。"},
-        {"pid_pitch_ki", "俯仰通道 Ki(deg/(m·s))。"},
-        {"pid_pitch_kd", "俯仰通道 Kd(deg/(m/s))。"},
+        {"pid_pitch_kp", "俯仰通道 Kp(deg/m)：由 距离误差 px−D → 目标俯仰。方向反则取负 —— 必须 Kp 与 Kd 同时翻。"},
+        {"pid_pitch_ki", "俯仰通道 Ki(deg/(m·s))，消除稳态距离偏差。外推帧不积分。"},
+        {"pid_pitch_kd", "俯仰通道 Kd(deg/(m/s))：吃实测前向相对速度 vx。注意相机 Z 轴(深度)是最差的观测轴，vx 噪声最大。"},
         {"pid_pitch_lim","俯仰通道输出目标角限幅(°)。"},
         {"pid_yaw_kp",   "偏航通道 Kp(deg/°)：由 平台相对偏航 → 目标偏航(对正机头)。默认 0=停用，按现场基准标定后启用；方向反则取负。"},
         {"pid_yaw_ki",   "偏航通道 Ki(deg/(°·s))。"},
-        {"pid_yaw_kd",   "偏航通道 Kd(deg/(°/s))。"},
+        {"pid_yaw_kd",   "偏航通道 Kd — 无效：融合只出平动速度，没有姿态角速率估计，该项恒按 0 处理。"},
         {"pid_yaw_lim",  "偏航通道输出目标角限幅(°)。"},
     };
     auto it = tips.constFind(key);
@@ -143,6 +145,7 @@ void SettingsWidget::buildUi()
     // ═══ Filter ───────────────────────────────────────────────────────
     alphaMin_  = makeDouble(formWidget, workFilter_.alpha_min,  0.0, 1.0, 0.01, 3);
     alphaMax_  = makeDouble(formWidget, workFilter_.alpha_max,  0.0, 1.0, 0.01, 3);
+    velAlpha_  = makeDouble(formWidget, workFilter_.vel_alpha,  0.0, 1.0, 0.01, 3);
     refArea_   = makeDouble(formWidget, workFilter_.ref_area,   0.0, 100000.0, 100.0, 1);
     resetN_    = makeInt   (formWidget, workFilter_.reset_n,    1, 100);
     warmupN_   = makeInt   (formWidget, workFilter_.warmup_n,   1, 100);
@@ -153,6 +156,7 @@ void SettingsWidget::buildUi()
     addGroup("滤波参数", {
         {"alpha_min",  alphaMin_},
         {"alpha_max",  alphaMax_},
+        {"vel_alpha",  velAlpha_},
         {"ref_area",   refArea_},
         {"reset_n",    resetN_},
         {"warmup_n",   warmupN_},
@@ -212,11 +216,13 @@ void SettingsWidget::buildUi()
     };
 
     pidStandoff_ = makeDouble(pidBody_, workFilter_.pid.standoff_m, 0.2, 20.0, 0.1, 2);
-    pidDeadband_ = makeDouble(pidBody_, workFilter_.pid.deadband_m, 0.0, 0.5, 0.01, 3);
+    pidFade_     = makeDouble(pidBody_, workFilter_.pid.fade_deg_per_s, 1.0, 180.0, 1.0, 1);
+    pidVelLimit_ = makeDouble(pidBody_, workFilter_.pid.vel_limit_mps, 0.1, 20.0, 0.1, 2);
     auto* posForm = new QFormLayout;
     posForm->setSpacing(6);
     pidRow(posForm, "pid_standoff", pidStandoff_);
-    pidRow(posForm, "pid_deadband", pidDeadband_);
+    pidRow(posForm, "pid_fade",     pidFade_);
+    pidRow(posForm, "pid_vel_limit", pidVelLimit_);
     pidBodyLay->addLayout(posForm);
 
     auto channelGroup = [&](const QString& title,
@@ -303,6 +309,9 @@ void SettingsWidget::setDetecting(bool detecting)
 
 void SettingsWidget::applyLock()
 {
+    // velAlpha_ 不在锁内：FusionPipeline::updateConfig 只替换参数、保留滤波状态，
+    // 运行中改它不会让融合状态跳变；而它正是台架调 kd 时要对着 vx/vy 反复试的旋钮，
+    // 锁住会逼用户每改一次就停一次检测、丢掉实时读数。
     QList<QWidget*> editors = {
         alphaMin_, alphaMax_, refArea_, resetN_, warmupN_, maxRpe_,
         roiMargin_, roiFF_, quadDec_, nThreads_, refineEdges_
@@ -310,6 +319,7 @@ void SettingsWidget::applyLock()
     for (auto* w : editors)
         if (w) w->setEnabled(!detecting_);
     // PID 组不在 editors 内 → 运行中仍可编辑。
+    // vel_alpha 同样不在内（理由见上）。
     // 主「应用」始终可用：空闲全量生效；运行中把 PID(+滤波) 热更进 worker。
     if (applyBtn_)    applyBtn_->setEnabled(true);
     if (restoreBtn_)  restoreBtn_->setEnabled(!detecting_);
@@ -331,6 +341,7 @@ void SettingsWidget::wireToDefaults()
 {
     alphaMin_ ->setValue(factoryFilter_.alpha_min);
     alphaMax_ ->setValue(factoryFilter_.alpha_max);
+    velAlpha_ ->setValue(factoryFilter_.vel_alpha);
     refArea_  ->setValue(factoryFilter_.ref_area);
     resetN_   ->setValue(factoryFilter_.reset_n);
     warmupN_  ->setValue(factoryFilter_.warmup_n);
@@ -347,6 +358,7 @@ void SettingsWidget::wireUiFromWork()
 {
     alphaMin_ ->setValue(workFilter_.alpha_min);
     alphaMax_ ->setValue(workFilter_.alpha_max);
+    velAlpha_ ->setValue(workFilter_.vel_alpha);
     refArea_  ->setValue(workFilter_.ref_area);
     resetN_   ->setValue(workFilter_.reset_n);
     warmupN_  ->setValue(workFilter_.warmup_n);
@@ -363,6 +375,7 @@ void SettingsWidget::wireUiToWork()
 {
     workFilter_.alpha_min  = alphaMin_->value();
     workFilter_.alpha_max  = alphaMax_->value();
+    workFilter_.vel_alpha  = velAlpha_->value();
     workFilter_.ref_area   = refArea_->value();
     workFilter_.reset_n    = resetN_->value();
     workFilter_.warmup_n   = warmupN_->value();
@@ -380,7 +393,8 @@ void SettingsWidget::pidToUi(const PidConfig& p)
 {
     pidEnable_->setChecked(p.enabled);
     pidStandoff_->setValue(p.standoff_m);
-    pidDeadband_->setValue(p.deadband_m);
+    pidFade_->setValue(p.fade_deg_per_s);
+    pidVelLimit_->setValue(p.vel_limit_mps);
     rollKp_->setValue(p.roll.kp);  rollKi_->setValue(p.roll.ki);
     rollKd_->setValue(p.roll.kd);  rollLim_->setValue(p.roll.out_limit_deg);
     pitchKp_->setValue(p.pitch.kp); pitchKi_->setValue(p.pitch.ki);
@@ -393,7 +407,8 @@ void SettingsWidget::pidFromUi(PidConfig& p)
 {
     p.enabled = pidEnable_->isChecked();
     p.standoff_m = pidStandoff_->value();
-    p.deadband_m = pidDeadband_->value();
+    p.fade_deg_per_s = pidFade_->value();
+    p.vel_limit_mps = pidVelLimit_->value();
     p.roll.kp = rollKp_->value();  p.roll.ki = rollKi_->value();
     p.roll.kd = rollKd_->value();  p.roll.out_limit_deg = rollLim_->value();
     p.pitch.kp = pitchKp_->value(); p.pitch.ki = pitchKi_->value();
@@ -421,7 +436,7 @@ void SettingsWidget::updatePidEnabledState()
         pidHint_->setText(on
             ? QString::fromUtf8(
                 "映射：俯仰 ← (px − D) 保持距离 · 横滚 ← py 对中 · 偏航默认停用(Kp=0)。\n"
-                "竖直板正对约定，符号反了翻 Kp 负号即可。运行中点「应用」即可热更 PID；\n"
+                "竖直板正对约定，符号反了须 Kp 与 Kd 同时翻负号（D 是相加项，单独翻 Kp 会让 D 变正反馈）。运行中点「应用」即可热更 PID；\n"
                 "未点应用直接开始检测时，将沿用上次应用的值。")
             : QString::fromUtf8(
                 "PID 未启用：不会下行目标姿态角，下面参数不参与。\n"

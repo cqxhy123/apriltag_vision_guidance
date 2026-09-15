@@ -13,16 +13,22 @@ struct TagSnapshot {
 };
 
 struct DetectionSnapshot {
-    int64_t timestamp_ms = 0;
     int    tag_count = 0;
     double fps = 0.0;
 
     double fused_distance_m = 0.0;
-    double fused_total_area_px = 0.0;
     double fused_x_m = 0.0, fused_y_m = 0.0, fused_z_m = 0.0;
     double fused_roll_deg = 0.0, fused_pitch_deg = 0.0, fused_yaw_deg = 0.0;
+    // 融合相对速度（机体 FRD, m/s）。只有 vx/vy 有消费方
+    // （config/flight_channels.txt 的 vx/vy 通道）；vz 目前无人读，故不留字段。
+    double fused_vx_mps = 0.0, fused_vy_mps = 0.0;
     bool   fused_valid = false;
     bool   fused_predicted = false;
+
+    // 制导输出的目标姿态角。pid_valid = 本帧 PID 真的跑过（总开关打开且已介入）；
+    // 视觉丢失回中期间也为真 —— 那时数值正在按速率归零，看到它才知道指令在动。
+    double pid_roll_deg = 0.0, pid_pitch_deg = 0.0, pid_yaw_deg = 0.0;
+    bool   pid_valid = false;
 
     std::vector<TagSnapshot> tags;
 

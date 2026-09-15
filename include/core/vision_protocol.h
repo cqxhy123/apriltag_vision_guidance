@@ -108,8 +108,12 @@ inline void pack_vision_frame(uint8_t* buf, const VisionPose& vp) {
 // 4     2     roll_deg×100    int16     目标横滚(°) 定点 ×100
 // 6     2     pitch_deg×100   int16     目标俯仰(°) 定点 ×100
 // 8     2     yaw_deg×100     int16     目标偏航(°) 定点 ×100
-// 10    1     flags           uint8     bit0=valid bit1=predicted
+// 10    1     flags           uint8     bit0=valid bit1=predicted bit2=fading
 // 11    2     crc16           uint16    CRC-16/CCITT (对偏移2..10计算)
+//
+// bit0 valid 的语义是「本帧指令权威，请跟随」，不是「视觉当前有效」：
+// 视觉丢失回中期间指令仍权威（角度在按速率回零），该帧 valid=1、fading=1。
+// 若回中帧发 valid=0，飞控按失效保护会把舵机直接打回中位，反而产生阶跃。
 
 static constexpr uint8_t  GUIDANCE_MSG_ID = 0x02;
 static constexpr uint8_t  GUIDANCE_PAYLOAD_LEN = 7;
@@ -121,6 +125,7 @@ struct AttitudeTarget {
     float yaw_deg = 0;
     bool  valid = false;
     bool  predicted = false;
+    bool  fading = false;
 };
 
 inline void pack_target_frame(uint8_t* buf, const AttitudeTarget& t) {
@@ -134,6 +139,7 @@ inline void pack_target_frame(uint8_t* buf, const AttitudeTarget& t) {
     uint8_t flags = 0;
     if (t.valid)     flags |= 0x01;
     if (t.predicted) flags |= 0x02;
+    if (t.fading)    flags |= 0x04;
 
     write_le<uint16_t>(buf + 0, VISION_SYNC);
     buf[2] = GUIDANCE_MSG_ID;

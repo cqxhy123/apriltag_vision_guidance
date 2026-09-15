@@ -20,11 +20,6 @@ public:
     explicit CalibrationDialog(const QString& deviceKey, QWidget* parent = nullptr);
     ~CalibrationDialog() override;
 
-    // After accept(): calibration was saved to this path
-    QString savedCalibrationPath() const { return savedPath_; }
-    // 完成标定的目标设备 key（向导顶栏可能被用户改选）
-    QString calibratedDeviceKey() const { return deviceKey_; }
-
 protected:
     void showEvent(QShowEvent* event) override;
 
@@ -34,6 +29,4 @@ private:
 
     CalibrationWizardWidget* wiz_ = nullptr;
     QDialogButtonBox* buttonBox_ = nullptr;
-    QString savedPath_;
-    QString deviceKey_;
 };

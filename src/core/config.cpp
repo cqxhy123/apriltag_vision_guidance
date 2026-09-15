@@ -87,9 +87,11 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
         else if (key == "max_rpe")    fc.max_rpe   = v;
         else if (key == "roi_margin") fc.roi_margin = v;
         else if (key == "roi_full_frame_interval") fc.roi_full_frame_interval = (int)v;
+        else if (key == "vel_alpha")  fc.vel_alpha = v;
         else if (key == "pid_enabled")   fc.pid.enabled  = (v != 0.0);
         else if (key == "pid_standoff_m")fc.pid.standoff_m = v;
-        else if (key == "pid_deadband_m")fc.pid.deadband_m = v;
+        else if (key == "pid_fade_deg_per_s") fc.pid.fade_deg_per_s = v;
+        else if (key == "pid_vel_limit_mps")  fc.pid.vel_limit_mps = v;
         else if (key == "pid_roll_kp")   fc.pid.roll.kp  = v;
         else if (key == "pid_roll_ki")   fc.pid.roll.ki  = v;
         else if (key == "pid_roll_kd")   fc.pid.roll.kd  = v;
@@ -105,13 +107,16 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
         else cout << "[CONFIG] Unknown key: " << key << endl;
     }
     cout << "[CONFIG] Filter: alpha=" << fc.alpha_min << "~" << fc.alpha_max
+         << ", vel_alpha=" << fc.vel_alpha
          << ", ref=" << fc.ref_area << ", reset=" << fc.reset_n
          << ", warmup=" << fc.warmup_n << ", max_rpe=" << fc.max_rpe
          << ", roi_margin=" << fc.roi_margin
          << ", roi_ff_int=" << fc.roi_full_frame_interval
      << endl;
     cout << "[CONFIG] PID: enabled=" << (fc.pid.enabled ? "on" : "off")
-         << ", standoff=" << fc.pid.standoff_m << "m, deadband=" << fc.pid.deadband_m << "m"
+         << ", standoff=" << fc.pid.standoff_m << "m"
+         << ", fade=" << fc.pid.fade_deg_per_s << "deg/s"
+         << ", vel_limit=" << fc.pid.vel_limit_mps << "m/s"
          << ", roll(kp=" << fc.pid.roll.kp << " ki=" << fc.pid.roll.ki
          << " kd=" << fc.pid.roll.kd << " lim=" << fc.pid.roll.out_limit_deg << "deg)"
          << ", pitch(kp=" << fc.pid.pitch.kp << " ki=" << fc.pid.pitch.ki

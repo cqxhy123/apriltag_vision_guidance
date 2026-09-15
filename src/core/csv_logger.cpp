@@ -12,7 +12,9 @@ bool CsvLogger::open(const string& path) {
         << "fused_t_x,fused_t_y,fused_t_z,"
         << "fused_q_w,fused_q_x,fused_q_y,fused_q_z,"
         << "fused_roll_deg,fused_pitch_deg,fused_yaw_deg,"
-        << "total_tags,total_area_px,fused_distance_m\n";
+        << "total_tags,total_area_px,fused_distance_m,"
+        << "fused_vx_mps,fused_vy_mps,fused_vz_mps,"
+        << "pid_roll_deg,pid_pitch_deg,pid_yaw_deg\n";
     running_ = true;
     dropped_ = 0;
     writer_thr_ = thread(&CsvLogger::writer_loop, this);

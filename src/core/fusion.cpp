@@ -118,12 +118,17 @@ FusedPose EwmaFilter::apply(const FusedPose& cur)
             out.tag_count = 0;
             out.valid = true;
             out.predicted = true;
+            out.vel_cam_per_frame = vel_sm;   // 外推期间速度冻结，如实上报
             return out;
         }
         return cur;
     }
 
     predict_count = 0;
+    // t_raw_prev 只在有效帧更新（见文件末尾），所以跨丢标的差分必须按实际间隔
+    // 帧数归一，否则重捕首帧的速度会被高估约 (丢失帧数+1) 倍 —— 喂进制导 D 项
+    // 就是一记冲击。这里在 lost_count 被清零前先把它取出来。
+    const int elapsed_frames = lost_count + 1;
 
     if (!initialized) {
         Mat Rc, tc;
@@ -163,10 +168,10 @@ FusedPose EwmaFilter::apply(const FusedPose& cur)
     // Velocity: difference RAW positions first, then smooth separately.
     // Doing it this way avoids the double-lag caused by differencing
     // two already-smoothed positions (which acts as an implicit 2nd low-pass).
-    const double alpha_vel = 0.85; // higher than position alpha — velocity must be faster
-    Vec3d vel_inst = t_cur - t_raw_prev;       // raw velocity (m / frame)
+    const double alpha_vel = fc.vel_alpha;
+    Vec3d vel_inst = (t_cur - t_raw_prev) / (double)elapsed_frames;  // 相机系, m/帧
     vel_sm  = alpha_vel * vel_inst + (1.0 - alpha_vel) * vel_sm;
-    t_delta = vel_sm;                           // for transmitter extrapolation
+    t_delta = vel_sm;                           // 丢失外推的每帧位移增量
 
     t_prev     = t_sm;
     t_raw_prev = t_cur;
@@ -181,5 +186,6 @@ FusedPose EwmaFilter::apply(const FusedPose& cur)
     out.tag_count = cur.tag_count;
     out.valid = true;
     out.predicted = false;
+    out.vel_cam_per_frame = vel_sm;
     return out;
 }
