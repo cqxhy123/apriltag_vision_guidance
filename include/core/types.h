@@ -79,6 +79,12 @@ struct FilterConfig {
     // 该值同时决定丢失外推的位移增量，调小会让外推更保守。
     double vel_alpha  = 0.35;
 
+    // 定点量测下行开关（MSG_POSE_FEEDBACK，30B）：开启后把位姿当**量测**发给
+    // 飞控，由其自身估计器融合，用于定点自稳定模式补 IMU/GPS 漂移。
+    // 与 pid.enabled 完全独立 —— 那是把位姿当**指令**（PC 闭位置环）发给飞控，
+    // 两者语义与帧都不同，可同时开（PC 端无模式概念，两帧都发，FC 按模式订阅）。
+    bool pose_feedback_enabled = false;
+
     PidConfig pid;   // 视觉制导 PID（目标姿态角），热更新
 };
 

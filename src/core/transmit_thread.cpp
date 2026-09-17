@@ -16,24 +16,37 @@ void FixedRateTransmitter::sendTarget(const AttitudeTarget& target)
     has_data_ = true;
 }
 
+void FixedRateTransmitter::sendPose(const PoseFeedback& pose)
+{
+    lock_guard<mutex> lk(mtx_);
+    pose_ = pose;
+    has_pose_ = true;
+}
+
 void FixedRateTransmitter::loop()
 {
     while (running_.load(memory_order_acquire)) {
         this_thread::sleep_for(milliseconds(tx_ms_));
 
-        AttitudeTarget t;
-        bool fresh;
+        AttitudeTarget t;  bool freshT;
+        PoseFeedback   p;  bool freshP;
         {
             lock_guard<mutex> lk(mtx_);
-            t = latest_;
-            fresh = has_data_;
-            has_data_ = false;  // consume — send each update at most once
+            t = latest_;  freshT = has_data_;  has_data_ = false;
+            p = pose_;    freshP = has_pose_;  has_pose_ = false;
         }
-        if (fresh) {
-            uint8_t buf[GUIDANCE_FRAME_LEN];
-            pack_target_frame(buf, t);
-            tryWriteFrame(buf, GUIDANCE_FRAME_LEN);
-        }
+
+        // 本 tick 要发的帧拼进一个缓冲区、一次写：省一次 sl_.write，且让串口
+        // 监视面板的「最近一帧 hex」能同时看到两帧（tryWriteFrame 每调一次就整体
+        // 替换 last_tx_hex_，分两次写会让先发的那帧被覆盖掉）。FC 侧按 0xAA55
+        // 同步头逐帧扫描，粘包无影响。
+        // 两路各自独立判 fresh：某帧没新数据就不发，故同一 tick 可能只发其中一帧。
+        uint8_t buf[GUIDANCE_FRAME_LEN + POSE_FEEDBACK_FRAME_LEN];
+        int n = 0;
+        if (freshT) { pack_target_frame(buf + n, t); n += GUIDANCE_FRAME_LEN; }
+        if (freshP) { pack_pose_frame(buf + n, p);   n += POSE_FEEDBACK_FRAME_LEN; }
+        if (n > 0) tryWriteFrame(buf, n);
+
         readIncoming();   // always drain the RX side (IMU / replies)
     }
 }

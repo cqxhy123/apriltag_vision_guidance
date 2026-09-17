@@ -9,9 +9,13 @@
 #include <chrono>
 
 /// Fixed-rate binary transmitter — sends MSG_GUIDANCE_TARGET frames (视觉制导
-/// PID 输出的目标姿态角) at a fixed interval. Also parses incoming IMU lines
+/// PID 输出的目标姿态角) and, when enabled, MSG_POSE_FEEDBACK frames (定点
+/// 自稳定用的位姿量测). Also parses incoming IMU lines
 /// ("I:ax,ay,az,gx,gy,gz") into last_imu.
 /// Currently no GUI consumer reads last_imu; reserved for IMU fusion.
+///
+/// 「定长节拍」是本类的轮询节奏，不是发送周期：两路载荷各自「有新数据才发」
+/// （发完立刻清标志），故实际下行率跟随检测帧率（约 20 Hz），且帧间隔不固定。
 class FixedRateTransmitter {
 public:
     FixedRateTransmitter(int tx_interval_ms = 20)
@@ -30,6 +34,11 @@ public:
 
     /// Queue latest target attitude for transmission (called from detection thread).
     void sendTarget(const AttitudeTarget& target);
+
+    /// Queue latest pose measurement for transmission (called from detection thread).
+    /// 与 sendTarget 各自独立的新鲜标志 —— 一条量测只发一次，FC 侧无需按
+    /// timestamp 去重。外推/丢失帧由调用方置 valid=false 后照样下发。
+    void sendPose(const PoseFeedback& pose);
 
     struct ImuData {
         float ax, ay, az;
@@ -56,6 +65,8 @@ private:
     mutable std::mutex io_mtx_; // serializes sl_ use vs loop-thread / retry reopen
     AttitudeTarget       latest_;
     bool                 has_data_ = false;
+    PoseFeedback         pose_;        // 独立的第二路载荷（定点量测）
+    bool                 has_pose_ = false;
     std::atomic<bool>    running_{true};
 
     std::atomic<bool>    serial_ok_{false};
@@ -65,7 +76,8 @@ private:
 
     // ── Traffic snapshot (for the GUI serial monitor) ────────────────
     std::mutex        traffic_mtx_;
-    std::string       last_tx_hex_;   // hex of the last successful TX frame
+    std::string       last_tx_hex_;   // hex of the last successful TX burst
+                                      // (guidance + pose frames written in one tick)
     std::string       rx_pending_;    // raw RX bytes since last takeTraffic()
 
     char imu_line_[128]{};

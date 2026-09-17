@@ -164,3 +164,33 @@ TEST(read_filter_config_ignores_removed_deadband_key)
     CHECK_NEAR(fc.pid.standoff_m, 1.5, 1e-9);    // 仍是 types.h 的默认
     removeTempFile(path);
 }
+
+// pose_feedback_enabled 与 pid_enabled 是两件独立的事（量测 vs 指令），
+// 解析必须互不串扰。
+TEST(read_filter_config_pose_feedback_independent_of_pid)
+{
+    std::string path = writeTempFile("filter_pose.txt",
+        "pose_feedback_enabled = 1\n"
+        "pid_enabled = 0\n");
+    FilterConfig fc;
+    CHECK(read_filter_config(path, fc));
+    CHECK(fc.pose_feedback_enabled);
+    CHECK(fc.pid.enabled == false);
+
+    std::string path2 = writeTempFile("filter_pose2.txt",
+        "pose_feedback_enabled = 0\n"
+        "pid_enabled = 1\n");
+    FilterConfig fc2;
+    CHECK(read_filter_config(path2, fc2));
+    CHECK(fc2.pose_feedback_enabled == false);
+    CHECK(fc2.pid.enabled);
+
+    removeTempFile(path);
+    removeTempFile(path2);
+}
+
+TEST(read_filter_config_pose_feedback_defaults_off)
+{
+    FilterConfig fc;
+    CHECK(fc.pose_feedback_enabled == false);   // types.h 默认关闭，安全侧
+}

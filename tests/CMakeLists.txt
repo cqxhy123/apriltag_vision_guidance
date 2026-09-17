@@ -17,6 +17,7 @@ add_executable(agv_core_tests
     test_fusion.cpp
     test_flight_channels.cpp
     test_pid_guidance.cpp
+    test_coordinate.cpp
 )
 
 # Plain-Qt-free console test; no MOC even though the parent enables AUTOMOC.

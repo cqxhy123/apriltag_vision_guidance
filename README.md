@@ -145,7 +145,18 @@ apriltag_vision_guidance/
 
 ## 📡 通信协议
 
-**PC → 飞控 `MSG_GUIDANCE_TARGET`（13B 定长，取代原 MSG_VISION 位置帧）**
+下行有两帧，**两个 `msg_id` 各自独立，飞控按自己当前模式订阅**。上位机没有
+「模式」概念 —— 两个开关（`pid_enabled` / `pose_feedback_enabled`）各管各的帧，
+可同时开。
+
+| 帧 | msg_id | 长度 | 用途 | `flags.valid=1` 的含义 |
+|---|---|---|---|---|
+| `MSG_GUIDANCE_TARGET` | 0x02 | 13B | **制导移动**：PC 闭位置环，下发姿态**指令** | 「本帧指令权威，请跟随」 |
+| `MSG_POSE_FEEDBACK` | 0x03 | 30B | **定点自稳**：PC 只当传感器，下发位姿**量测** | 「本帧量测新鲜可信」 |
+
+> ⚠ 同一个 `valid` 位在两帧里语义**相反**，处理逻辑不可复用。
+
+**`MSG_GUIDANCE_TARGET`（13B 定长）**
 
 ```
 0xAA55 sync · msg_id=0x02 · roll/pitch/yaw(int16 ×100 °) · flags · CRC-16/CCITT(偏移 2..10)
@@ -155,14 +166,42 @@ apriltag_vision_guidance/
 |------|------|------|
 | sync / msg_id / length | 0–3 | `0xAA55` / `0x02` / 7 |
 | roll/pitch/yaw | 4–9 | 目标姿态角 int16 ×100 (°) |
-| flags | 10 | bit0=valid · bit1=predicted |
+| flags | 10 | bit0=valid · bit1=predicted · bit2=fading |
 | crc16 | 11–12 | CRC-16/CCITT（偏移 2..10） |
 
-- 视觉 PID 把平台相对**竖直标签板**位置映射为目标姿态角：俯仰 ← `px−D`（保持距离 D）、横滚 ← `py`（对中）、偏航默认 Kp=0 停用。
-- 标签丢失：保持上一目标角、仅清 `valid` 位（飞控悬停保持）。
+- 视觉 PID 把平台相对**竖直标签板**位置映射为目标姿态角：俯仰 ← `px−D`（保持距离 D）、横滚 ← `py`（对中）、偏航 ← 机体相对板真航向（默认 Kp=0 停用）。
+- 视觉丢失：目标角按 `pid_fade_deg_per_s` **回中**并继续下发，此时 `valid=1` +
+  `fading=1`。`valid` 的语义是「本帧指令权威」而非「视觉当前有效」—— 发 `valid=0`
+  会让飞控走失效保护把舵机直接打回中位，反而产生阶跃。
 - `pid_enabled=0` 或串口发送未开时不发帧。
+
+**`MSG_POSE_FEEDBACK`（30B 定长）**
+
+```
+0xAA55 sync · msg_id=0x03 · timestamp_ms · px/py/pz(float32 m) · yaw_deg(float32 °)
+  · confidence/tag_count/max_rpe_x10 · flags · CRC-16/CCITT(偏移 2..27)
+```
+
+| 字段 | 字节 | 说明 |
+|------|------|------|
+| sync / msg_id / length | 0–3 | `0xAA55` / `0x03` / 24 |
+| timestamp_ms | 4–7 | uint32，PC `steady_clock` 相对进程起点（非挂钟） |
+| px/py/pz | 8–19 | 板心在**机体 FRD** 的位置 float32 (m) |
+| yaw_deg | 20–23 | 机体相对板的**真航向** float32 (°)，机头正对板心 = 0 |
+| confidence / tag_count / max_rpe_x10 | 24–26 | 质量位，供飞控门控 |
+| flags | 27 | bit0=valid · bit1=predicted |
+| crc16 | 28–29 | CRC-16/CCITT（偏移 2..27） |
+
+- 定点自稳定用：视觉作为补 IMU/GPS 漂移的**低频绝对量测**，位置环由飞控自己的估计器闭。
+- **外推帧照样下发但 `valid=0`** —— 外推位置是猜的，飞控必须丢弃。
+- 视觉丢失后重发最后一帧可信量测，`timestamp` **不刷新**，飞控据此区分「链路活着但视觉瞎了」与「链路断了」。
+- 帧间隔**不固定**（跟随视觉帧率约 20 fps，丢标时断流），飞控侧超时须用宽松阈值。
+- 飞控侧换算、互补滤波参数、常见坑：见 [`../飞控侧视觉融合接口说明.md`](../飞控侧视觉融合接口说明.md)。
+
+**其他**
+
 - 飞控 → PC（预留）：`I:ax,ay,az,gx,gy,gz\r\n` IMU 上行，解析至 `last_imu` 待消费。
-- 旧 41B `MSG_VISION` 位置帧结构与打包函数保留作 legacy（协议测试沿用）。
+- 旧 41B `MSG_VISION` 位置帧结构与打包函数保留作 legacy（协议测试沿用），其 `length` 字段口径与上面两帧不同。
 
 ## 📖 文档与算法说明
 

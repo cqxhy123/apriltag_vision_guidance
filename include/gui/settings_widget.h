@@ -81,9 +81,11 @@ private:
     QSpinBox       *nThreads_ = nullptr;
     QComboBox      *refineEdges_ = nullptr;
 
+    // ── 定点量测下行（MSG_POSE_FEEDBACK，可运行中热更）──
+    QCheckBox      *poseEnable_ = nullptr;
+
     // ── PID（视觉制导，可运行中热更）──
-    QCheckBox      *pidEnable_ = nullptr;
-    QWidget        *pidBody_ = nullptr;   // 参数容器：未勾选时整体灰化
+    QCheckBox      *pidEnable_ = nullptr;    QWidget        *pidBody_ = nullptr;   // 参数容器：未勾选时整体灰化
     QLabel         *pidHint_ = nullptr;   // 映射/未启用 说明，随勾选切换
     QDoubleSpinBox *pidStandoff_ = nullptr, *pidFade_ = nullptr, *pidVelLimit_ = nullptr;
     QDoubleSpinBox *rollKp_=nullptr,*rollKi_=nullptr,*rollKd_=nullptr,*rollLim_=nullptr;

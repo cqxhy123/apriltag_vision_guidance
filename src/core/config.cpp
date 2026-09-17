@@ -88,6 +88,7 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
         else if (key == "roi_margin") fc.roi_margin = v;
         else if (key == "roi_full_frame_interval") fc.roi_full_frame_interval = (int)v;
         else if (key == "vel_alpha")  fc.vel_alpha = v;
+        else if (key == "pose_feedback_enabled") fc.pose_feedback_enabled = (v != 0.0);
         else if (key == "pid_enabled")   fc.pid.enabled  = (v != 0.0);
         else if (key == "pid_standoff_m")fc.pid.standoff_m = v;
         else if (key == "pid_fade_deg_per_s") fc.pid.fade_deg_per_s = v;
@@ -124,5 +125,7 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
          << ", yaw(kp=" << fc.pid.yaw.kp << " ki=" << fc.pid.yaw.ki
          << " kd=" << fc.pid.yaw.kd << " lim=" << fc.pid.yaw.out_limit_deg << "deg)"
      << endl;
+    cout << "[CONFIG] PoseFeedback(定点量测帧): "
+         << (fc.pose_feedback_enabled ? "on" : "off") << endl;
     return true;
 }

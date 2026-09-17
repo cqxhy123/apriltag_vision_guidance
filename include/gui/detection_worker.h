@@ -92,6 +92,8 @@ struct DetectionStatus
 // 融合位姿的一次性分解结果：同一帧内 显示/CSV/制导/快照 共享，避免各消费点
 // 重复 decompose + 欧拉换算。语义保持现状：R/t_cam/q/euler_deg 为相机系，
 // pos_body 为其 FRD 轴置换；姿态角为相机系欧拉(度)，勿在此重新解释为机体欧拉。
+// 例外是 yaw_board_deg —— 它是真正的「机体相对板航向」，单独由 R 直接算出
+// （见 coordinate.h::board_relative_yaw_deg），不走相机系欧拉那套。
 struct DecomposedPose {
     bool     ok = false;
     cv::Mat  R;          // 相机系旋转 3×3
@@ -99,6 +101,7 @@ struct DecomposedPose {
     cv::Vec4d q;         // 相机系四元数
     cv::Vec3d euler_deg; // 相机系 RPY (度，现状语义)
     cv::Vec3d pos_body;  // FRD 平移 (X前 Y右 Z下)
+    double   yaw_board_deg = 0.0;  // 机体相对板的航向 (°)，机头正对板心=0
 };
 
 // ─── The Worker ────────────────────────────────────────────────────
@@ -187,6 +190,14 @@ private:
     // PID 而还没看到标签，回中分支会每帧下发 "valid=1, 角度=0"，等于告诉飞控
     // 「权威指令：回水平」，而实际什么都不知道。
     bool guidanceEngaged_ = false;
+
+    // ── 定点量测下行（MSG_POSE_FEEDBACK）──
+    // 与制导完全独立：这里 PC 是传感器，位置环由飞控自己闭。
+    // lastPose_ 保留最近一帧的**原始**数值与时间戳：视觉丢失时以 valid=0 重发
+    // 它，飞控由此得知「航向/位置最后一次可信是 T 时刻的什么值」，比静默断流
+    // 更有信息量。时间戳不刷新 —— 那正是量测年龄的来源。
+    PoseFeedback lastPose_;
+    bool poseEngaged_ = false;   // 首次锁定前不发量测帧（同 guidanceEngaged_ 的道理）
 
     // ── Thread safety ──
     std::atomic<bool> running_{false};

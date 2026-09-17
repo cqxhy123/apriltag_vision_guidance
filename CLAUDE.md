@@ -63,7 +63,7 @@ Key layers:
   follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示),
   `theme`. `charts_widget` was removed (no Qt6::Charts).
 
-**Data flow:** camera → `CaptureThread`（独立线程）/ 视频文件 → `cv::VideoCapture`（直接读，不经 CaptureThread）→ `DetectionWorker` (QTimer-driven) → AprilTag detect → EPnP pose → `FusionPipeline` (fuse + EWMA) → CSV log + 制导 PID (`pid_guidance`) → `FixedRateTransmitter` (MSG_GUIDANCE_TARGET downlink).
+**Data flow:** camera → `CaptureThread`（独立线程）/ 视频文件 → `cv::VideoCapture`（直接读，不经 CaptureThread）→ `DetectionWorker` (QTimer-driven) → AprilTag detect → EPnP pose → `FusionPipeline` (fuse + EWMA) → CSV log + 制导 PID (`pid_guidance`) → `FixedRateTransmitter` (MSG_GUIDANCE_TARGET 指令帧) ；同一帧位姿另经 `PoseFeedback` → `sendPose` (MSG_POSE_FEEDBACK 量测帧)。两帧各由 `pid_enabled` / `pose_feedback_enabled` 独立开关，共用一次 `tryWriteFrame`。
 
 **Threading model:** `DetectionWorker` is a `QObject` moved to a `QThread`; cross-thread signals carry `DetectionSnapshot`/`TagSnapshot`/`DetectionConfig`/`FilterConfig`/`DetectionStatus` (registered in `src/gui/main_qt.cpp`). `FixedRateTransmitter` runs its own `std::thread`; `CaptureThread` wraps `cv::VideoCapture` in its own thread. Serial-monitor
 data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
@@ -72,12 +72,17 @@ data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
 
 **Coordinate frames** (`include/core/coordinate.h`): platform/wall, camera/OpenCV, and body FRD/STM32. `camera_to_body_frd()` permutes a camera vector `(X,Y,Z)=(right,down,forward)` to body `(forward,right,down)` via `(Z,X,Y)`. The camera is assumed forward-facing and upright.
 
-**Communication** (`include/core/vision_protocol.h`): PC→STM32 `MSG_GUIDANCE_TARGET` frame, fixed 13 bytes — `0xAA55` sync, `msg_id=0x02`, length, roll/pitch/yaw target int16 ×100 (°), flags (bit0=valid, bit1=predicted, bit2=fading), CRC-16/CCITT over offsets 2..10. `valid` 的语义是「本帧指令权威，请跟随」而非「视觉当前有效」—— 视觉丢失回中期间仍发 valid=1 + fading=1，否则飞控按失效保护会把舵机直接打回中位、反而产生阶跃。制导输入为平台相对机体位置(竖直标签板 FRD)；pitch←(px−D)、roll←py、yaw 默认 Kp=0。`pid_guidance.h` 提供每通道 PID(积分抗饱和 + 输出限幅，无死区)；**D 项吃实测相对速度**(pitch 吃 vx=d(px)/dt、roll 吃 vy、yaw 无速度源故 Kd 无效)，因为 位置→姿态→横向加速度→位置 是双积分器、纯 P 必等幅振荡。配置在 `FilterConfig::pid`(`config/filter_config.txt`)，参数页可运行中热更。旧 41B `MSG_VISION` 位置帧保留 struct/pack 供协议测试。Reverse IMU uplink (`I:ax,ay,az,gx,gy,gz`) is parsed into `last_imu` but not yet consumed.
+**Communication** (`include/core/vision_protocol.h`): two independent PC→STM32 downlink frames; the PC has **no mode concept** — each frame has its own enable key and they can be sent together, the FC subscribes per its own mode.
+
+- `MSG_GUIDANCE_TARGET` (fixed 13 B, `msg_id=0x02`, key `pid_enabled`) — roll/pitch/yaw target int16 ×100 (°), flags (bit0=valid, bit1=predicted, bit2=fading), CRC-16/CCITT over offsets 2..10. **`valid=1` means "this command is authoritative, follow it"**, not "vision is currently valid" — during fade-out-to-center after vision loss it still sends valid=1 + fading=1, otherwise the FC's failsafe snaps the servos to neutral and creates a step.制导输入为平台相对机体位置(竖直标签板 FRD)；pitch←(px−D)、roll←py、yaw←`board_relative_yaw_deg`(默认 Kp=0)。
+- `MSG_POSE_FEEDBACK` (fixed 30 B, `msg_id=0x03`, key `pose_feedback_enabled`) — 定点自稳定的位姿**量测**帧：板心在机体系位置 float32 ×3、机体相对板真航向、`timestamp_ms`、quality(confidence/tag_count/max_rpe_x10)、flags。**`valid=1` 在这里是「量测新鲜可信」，与上面 13B 帧语义相反 —— 两帧的 valid 位绝不可复用同一套处理逻辑**，这是拆成两个 msg_id 的主因。外推帧照样下发但 valid=0。丢失后重发最后一帧、timestamp 不刷新（FC 据此区分「链路活着但视觉瞎了」与「链路断了」）。帧间隔不固定（跟随视觉帧率），FC 侧超时须宽松。
+
+`pid_guidance.h` 提供每通道 PID(积分抗饱和 + 输出限幅，无死区)；**D 项吃实测相对速度**(pitch 吃 vx=d(px)/dt、roll 吃 vy、yaw 无速度源故 Kd 无效)，因为 位置→姿态→横向加速度→位置 是双积分器、纯 P 必等幅振荡。配置在 `FilterConfig::pid`(`config/filter_config.txt`)，参数页可运行中热更。旧 41B `MSG_VISION` 位置帧保留 struct/pack 供协议测试（其 `length` 字段口径与上面两帧不同，勿参考）。Reverse IMU uplink (`I:ax,ay,az,gx,gy,gz`) is parsed into `last_imu` but not yet consumed. 飞控侧接口契约见 `../飞控侧视觉融合接口说明.md`。
 
 ## Config & Theming
 
 - `config/tag_config.txt` — 13 tags in 4 nested rings (outer 13.7 cm → center 1.3 cm). Format: `ID tag_size x y z roll pitch yaw`. Preview with `python scripts/visualize_layout.py`.
-- `config/filter_config.txt` — EWMA/fusion params (`alpha_min/max`, `vel_alpha`, `ref_area`, `reset_n`, `warmup_n`, `max_rpe`, `roi_margin`, `roi_full_frame_interval`) + 制导 PID 键 (`pid_enabled/standoff_m/fade_deg_per_s/vel_limit_mps`, 每通道 `pid_{roll,pitch,yaw}_{kp,ki,kd,limit_deg}`)。PID 参数可运行中热更。**`vel_alpha` 是速度估计的噪声/滞后旋钮**：速度是原始位置的差分，噪声 ≈ √2×位置噪声，调大则制导 D 项被噪声驱动，调小则滞后（同时让丢失外推更保守）。
+- `config/filter_config.txt` — EWMA/fusion params (`alpha_min/max`, `vel_alpha`, `ref_area`, `reset_n`, `warmup_n`, `max_rpe`, `roi_margin`, `roi_full_frame_interval`) + 两个独立的下行开关 (`pose_feedback_enabled` 定点量测帧 / `pid_enabled` 制导指令帧) + 制导 PID 键 (`pid_standoff_m/fade_deg_per_s/vel_limit_mps`, 每通道 `pid_{roll,pitch,yaw}_{kp,ki,kd,limit_deg}`)。两者均可运行中热更。**`vel_alpha` 是速度估计的噪声/滞后旋钮**：速度是原始位置的差分，噪声 ≈ √2×位置噪声，调大则制导 D 项被噪声驱动，调小则滞后（同时让丢失外推更保守）。
 - `calibration/devices.txt`（**运行期**生成，`calibration/*` 已 git-忽略）— 设备登记表，每行一台逻辑相机：`key + 备注 + 摄像头索引 + 工作分辨率`。标定文件按设备命名 `calibration/<key>.yml` 且记录采样分辨率（`image_width/image_height`）；摄像头↔标定↔分辨率的对应关系由本表统一承载。旧 `config/calib_names.txt`（友好名表）已删除。
 - `config/flight_channels.txt` — which quantities the **flight view** shows (label/unit/decimals/hero/enabled). Keys are bound in `src/gui/flight_view.cpp`; editing the file needs no recompile.
 - `config/` + `calibration/` are copied next to the exe post-build (`copy_runtime_data` in `cmake/WindowsDeploy.cmake`), so runtime loads them relative to the exe.

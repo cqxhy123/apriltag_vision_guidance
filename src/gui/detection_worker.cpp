@@ -131,8 +131,10 @@ void DetectionWorker::start(const DetectionConfig& config)
     pidGuidance_.configure(filterConfig_.pid);
     pidGuidance_.reset();             // configure 保留上次输出（热更用），启动需从零开始
     lastTarget_ = AttitudeTarget{};   // 重置保持目标
+    lastPose_ = PoseFeedback{};       // 重置定点量测帧
     lastFrameMs_ = 0;
     guidanceEngaged_ = false;         // 首次锁定前不发目标帧
+    poseEngaged_ = false;             // 首次锁定前不发量测帧
 
     // Open capture
     if (isVideoMode_) {
@@ -409,6 +411,7 @@ void DetectionWorker::processNextFrame()
             dp.q = mat_to_quat(Rf);
             dp.euler_deg = Vec3d(eu[0]*180.0/CV_PI, eu[1]*180.0/CV_PI, eu[2]*180.0/CV_PI);
             dp.pos_body = camera_to_body_frd(dp.t_cam);
+            dp.yaw_board_deg = board_relative_yaw_deg(Rf);
             dp.ok = true;
         }
 
@@ -430,7 +433,9 @@ void DetectionWorker::processNextFrame()
             in.py = dp.pos_body(1);
             in.vx = velBody(0);
             in.vy = velBody(1);
-            in.platform_yaw_deg = dp.euler_deg[2];   // 正对基准近似；yaw 通道默认 Kp=0
+            // 航向用 board_relative_yaw_deg 的真值，不是 euler_deg[2] —— 后者是
+            // 相机系 ZYX 分解里绕光学轴的角，物理上是**横滚**（相机Z=机体X=前向）。
+            in.platform_yaw_deg = dp.yaw_board_deg;
             in.dt_s = frameDt;
             in.valid = true;
             in.predicted = fused.predicted;
@@ -446,6 +451,33 @@ void DetectionWorker::processNextFrame()
                 lastTarget_.fading    = pidOut.fading;
                 transmitter_->sendTarget(lastTarget_);
             }
+        }
+
+        // 定点量测帧（MSG_POSE_FEEDBACK，30B）：此模式下 PC 是传感器不是控制器 ——
+        // 飞控自己的估计器把本帧当低频绝对量测，补 IMU/GPS 的长期漂移。
+        // 与 pid.enabled 相互独立，两个开关各自管自己的帧。
+        // 外推帧照样下发但 valid=0：外推位置是猜的，当量测喂估计器就是喂假数据，
+        // 由飞控按 valid 丢弃（predicted 位留给日志/调试看）。
+        if (filterConfig_.pose_feedback_enabled) {
+            lastPose_.timestamp_ms = (uint32_t)nowMs;
+            lastPose_.px = (float)dp.pos_body(0);
+            lastPose_.py = (float)dp.pos_body(1);
+            lastPose_.pz = (float)dp.pos_body(2);
+            lastPose_.yaw_deg = (float)dp.yaw_board_deg;
+            // 置信度：与状态栏同一口径（标签总面积 / 参考面积）。外推帧的
+            // fused.total_area 恒为 0，故置信度自然是 0 —— 语义正确。
+            lastPose_.confidence = (uint8_t)std::min(100.0,
+                100.0 * fused.total_area / filterConfig_.ref_area);
+            lastPose_.tag_count = (uint8_t)fused.tag_count;
+            double rpeMax = 0.0;
+            for (const auto& tp : poses)
+                if (tp.rpe > rpeMax) rpeMax = tp.rpe;
+            lastPose_.max_rpe_x10 = (uint8_t)std::min(255.0, rpeMax * 10.0);
+            lastPose_.valid     = !fused.predicted;
+            lastPose_.predicted =  fused.predicted;
+            poseEngaged_ = true;
+            if (transmitter_ && enableSerial_)
+                transmitter_->sendPose(lastPose_);
         }
 
         // CSV 日志
@@ -495,6 +527,18 @@ void DetectionWorker::processNextFrame()
             lastTarget_.fading    = pidOut.fading;
             transmitter_->sendTarget(lastTarget_);
         }
+    }
+
+    // 定点量测帧的丢失分支：把最后一帧可信量测以 valid=0 重发。数值与 timestamp
+    // 都**不刷新** —— 时间戳停在最后一次真实量测的时刻，飞控据此能区分
+    // 「链路活着但视觉瞎了」（收到 timestamp 不变的帧）与「链路断了」（彻底收不到），
+    // 这是静默断流给不了的信息。刷新 timestamp 就等于伪造新鲜度，绝不能做。
+    if (!poseUsable && filterConfig_.pose_feedback_enabled && poseEngaged_) {
+        lastPose_.valid     = false;
+        lastPose_.predicted = false;
+        lastPose_.confidence = 0;   // 此刻没看到任何标签
+        if (transmitter_ && enableSerial_)
+            transmitter_->sendPose(lastPose_);
     }
 
     // Emit detection data snapshot for UI panels (3D scene / flight data page)
@@ -592,6 +636,11 @@ DetectionSnapshot DetectionWorker::buildSnapshot(
         snap.fused_roll_deg  = eu[0];
         snap.fused_pitch_deg = eu[1];
         snap.fused_yaw_deg   = eu[2];
+        // 真航向（机体相对板），与上面三个相机系欧拉角不是一路货：见
+        // coordinate.h::board_relative_yaw_deg 的说明。
+        snap.fused_yaw_board_deg = dp && dp->ok
+            ? dp->yaw_board_deg
+            : board_relative_yaw_deg(R);
         // Raw R
         snap.camR00=R.at<double>(0,0); snap.camR01=R.at<double>(0,1); snap.camR02=R.at<double>(0,2);
         snap.camR10=R.at<double>(1,0); snap.camR11=R.at<double>(1,1); snap.camR12=R.at<double>(1,2);
@@ -632,6 +681,11 @@ void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
         pidGuidance_.reset();
         guidanceEngaged_ = false;
         lastTarget_ = AttitudeTarget{};
+    }
+    // 定点量测同理：关掉即视为退出介入，重新打开时不拿关闭前的陈旧量测当起点。
+    if (!fc.pose_feedback_enabled) {
+        poseEngaged_ = false;
+        lastPose_ = PoseFeedback{};
     }
 }
 

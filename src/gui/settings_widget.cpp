@@ -47,6 +47,11 @@ static const char* paramTip(const QString& key)
         {"quad_decimate",   "AprilTag 降采样倍数。2 = 半分辨率；越大越快，但远距离精度下降。"},
         {"nthreads",        "AprilTag 检测并行线程数。"},
         {"refine_edges",    "是否细化标签边缘解算精度（OFF 更快）。"},
+        {"pose_feedback_enabled",
+         "定点自稳定用：把位姿当「量测」下行(MSG_POSE_FEEDBACK, 30B) —— 板心在机体系的位置 + "
+         "机体相对板的真航向 + 时间戳 + 质量位，供飞控自己的估计器融合，补 IMU/GPS 长期漂移。"
+         "与 pid_enabled 相互独立：那个是 PC 闭完位置环下发的「指令」，本项是给飞控的「量测」。"
+         "外推帧照样发但 valid=0，飞控必须丢弃。"},
         {"pid_enabled",  "总开关：勾选后检测运行时下行目标姿态角帧(MSG_GUIDANCE_TARGET, 13B)。"},
         {"pid_standoff", "期望悬停距离 D(m)：pitch 通道误差 = px − D，维持相机离竖直板 D 米。"},
         {"pid_fade",     "视觉丢失时目标角回中速率(°/s)。注意是滑行不是刹停：姿态归零 = 横向力归零，飞机会保持最后的相对速度漂移，需靠遥控接手。"},
@@ -96,14 +101,14 @@ void SettingsWidget::buildUi()
 
     // ── Warning banner (visible only when detecting) ──────────────────
     warningLabel_ = new QLabel(
-        "⚠ 检测运行中：滤波/检测参数只读；PID 参数可改，点「应用」即时热更。");
+        "⚠ 检测运行中：滤波/检测参数只读；PID 与定点量测开关可改，点「应用」即时热更。");
     warningLabel_->setWordWrap(true);
     warningLabel_->setObjectName("bannerWarn");
     warningLabel_->setVisible(false);
     root->addWidget(warningLabel_);
 
     auto* infoLabel = new QLabel(
-        "说明：改动须点「应用」才生效。PID 运行中即可热更；滤波/检测运行中只读，"
+        "说明：改动须点「应用」才生效。PID 与定点量测开关运行中即可热更；滤波/检测运行中只读，"
         "开始检测时生效。未点应用直接开始检测，会回退到上次应用的值。");
     infoLabel->setWordWrap(true);
     infoLabel->setObjectName("bannerInfo");
@@ -264,9 +269,35 @@ void SettingsWidget::buildUi()
             this, &SettingsWidget::updatePidEnabledState);
     updatePidEnabledState();   // 初始（未勾选默认灰化 + 未启用提示）
 
-    // 左右分栏：左 = 滤波+检测（上下），右 = PID；两列等高、同起
+    // ═══ 定点量测下行（位姿当量测，飞控侧融合；可运行中热更）═════════════
+    // 与 PID 组同属右列，但完全独立：PID 是「指令」，本项是「量测」。
+    auto* poseGrp = new QGroupBox("定点量测下行（定点自稳定）", formWidget);
+    auto* poseLay = new QVBoxLayout(poseGrp);
+    poseLay->setSpacing(6);
+    poseLay->setContentsMargins(10, 14, 10, 10);
+
+    poseEnable_ = new QCheckBox("启用 MSG_POSE_FEEDBACK 下行");
+    poseEnable_->setToolTip(QString::fromUtf8(paramTip("pose_feedback_enabled")));
+    // 建时即取工作值：与同组数值框（makeDouble 直接吃 workFilter_）保持一致，
+    // 不依赖后面 wireUiFromWork 的调用时机。
+    poseEnable_->setChecked(workFilter_.pose_feedback_enabled);
+    poseLay->addWidget(poseEnable_);
+
+    auto* poseHint = new QLabel(QString::fromUtf8(
+        "把视觉位姿当「量测」下发：板心在机体系的位置 + 机体相对板航向 + 时间戳 + 质量位，"
+        "由飞控自身估计器融合，补 IMU/GPS 的长期漂移。\n"
+        "与 PID 组互不影响：PID 是 PC 闭位置环后下发的「指令」，本项是给飞控的「量测」；"
+        "两帧都发，由飞控按当前模式订阅。\n"
+        "外推帧照样下发但 valid=0 —— 外推位置是猜的，飞控必须丢弃。"));
+    poseHint->setObjectName("hintText");
+    poseHint->setWordWrap(true);
+    poseLay->addWidget(poseHint);
+    poseLay->addStretch();
+
+    // 左右分栏：左 = 滤波+检测（上下），右 = 定点量测 + PID；两列等高、同起
     leftLay->addStretch();   // 左列内容置顶，底部留白吸收等高余量
     auto* pidCol = new QVBoxLayout;
+    pidCol->addWidget(poseGrp, 0);
     pidCol->addWidget(pidGrp, 1);   // PID 组框拉伸至与左列同高
 
     auto* hRow = new QHBoxLayout;
@@ -318,9 +349,9 @@ void SettingsWidget::applyLock()
     };
     for (auto* w : editors)
         if (w) w->setEnabled(!detecting_);
-    // PID 组不在 editors 内 → 运行中仍可编辑。
+    // PID 组与定点量测开关不在 editors 内 → 运行中仍可编辑。
     // vel_alpha 同样不在内（理由见上）。
-    // 主「应用」始终可用：空闲全量生效；运行中把 PID(+滤波) 热更进 worker。
+    // 主「应用」始终可用：空闲全量生效；运行中把 PID(+滤波+PoseFeedback 开关) 热更进 worker。
     if (applyBtn_)    applyBtn_->setEnabled(true);
     if (restoreBtn_)  restoreBtn_->setEnabled(!detecting_);
 }
@@ -352,6 +383,7 @@ void SettingsWidget::wireToDefaults()
     nThreads_ ->setValue(factoryThreads_);
     refineEdges_->setCurrentIndex(factoryEdges_);
     pidToUi(factoryFilter_.pid);
+    poseEnable_->setChecked(factoryFilter_.pose_feedback_enabled);
 }
 
 void SettingsWidget::wireUiFromWork()
@@ -369,6 +401,7 @@ void SettingsWidget::wireUiFromWork()
     nThreads_ ->setValue(workThreads_);
     refineEdges_->setCurrentIndex(workEdges_);
     pidToUi(workFilter_.pid);
+    poseEnable_->setChecked(workFilter_.pose_feedback_enabled);
 }
 
 void SettingsWidget::wireUiToWork()
@@ -386,6 +419,7 @@ void SettingsWidget::wireUiToWork()
     workDecimate_ = quadDec_->value();
     workThreads_  = nThreads_->value();
     workEdges_    = refineEdges_->currentIndex();
+    workFilter_.pose_feedback_enabled = poseEnable_->isChecked();
     pidFromUi(workFilter_.pid);
 }
 

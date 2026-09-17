@@ -19,6 +19,10 @@ struct DetectionSnapshot {
     double fused_distance_m = 0.0;
     double fused_x_m = 0.0, fused_y_m = 0.0, fused_z_m = 0.0;
     double fused_roll_deg = 0.0, fused_pitch_deg = 0.0, fused_yaw_deg = 0.0;
+    // **真航向**：机体相对标签板的偏航(°)，机头正对板心=0。与上面 fused_yaw_deg
+    // 不是同一个量 —— 后者是相机系 ZYX 欧拉的第三个角，物理上是横滚（相机 Z 即
+    // 光学轴即机体前向）。见 coordinate.h::board_relative_yaw_deg。
+    double fused_yaw_board_deg = 0.0;
     // 融合相对速度（机体 FRD, m/s）。只有 vx/vy 有消费方
     // （config/flight_channels.txt 的 vx/vy 通道）；vz 目前无人读，故不留字段。
     double fused_vx_mps = 0.0, fused_vy_mps = 0.0;
