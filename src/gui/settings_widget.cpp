@@ -1,6 +1,7 @@
 #include "settings_widget.h"
 
 #include <QVBoxLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -132,20 +133,36 @@ void SettingsWidget::buildUi()
     auto* leftLay = new QVBoxLayout;
     leftLay->setSpacing(16);
 
-    // ── Helper: group box with form rows ──────────────────────────────
-    auto addGroup = [&](const QString& title,
-                        std::initializer_list<std::pair<QString, QWidget*>> rows) {
+    // ── Helper: group box with a compact N-column grid of "标签 [控件]" cells ──
+    // 竖排一行一个参数会把 15 个参数堆成 ~670px（超过可用高度就得滚动），而左列
+    // 本身有 ~700px 宽、横向全浪费。改成组内多列网格：高度降到 ~350px，且每对
+    // 「标签+数值」仍然紧挨着，可读性不降。窗口再矮时滚动条仍在（安全网）。
+    auto addGridGroup = [&](const QString& title, int cols,
+                            std::initializer_list<std::pair<QString, QWidget*>> cells) {
         auto* grp = new QGroupBox(title, formWidget);
-        auto* lay  = new QFormLayout(grp);
-        lay->setSpacing(6);
-        lay->setContentsMargins(10, 14, 10, 10);
-        for (auto& r : rows) {
-            lay->addRow(r.first + ":", r.second);
-            const QString tip = QString::fromUtf8(paramTip(r.first));
-            if (tip.isEmpty()) continue;
-            if (auto* lbl = lay->labelForField(r.second))
-                lbl->setToolTip(tip);
-            r.second->setToolTip(tip);
+        auto* grid = new QGridLayout(grp);
+        grid->setHorizontalSpacing(12);
+        grid->setVerticalSpacing(4);
+        grid->setContentsMargins(10, 12, 10, 8);
+        int i = 0;
+        for (auto& c : cells) {
+            auto* cell = new QWidget(grp);
+            auto* h = new QHBoxLayout(cell);
+            h->setContentsMargins(0, 0, 0, 0);
+            h->setSpacing(6);
+            // 空标签 = 控件自带文字（勾选框），不再造一个空 QLabel
+            if (!c.first.isEmpty()) {
+                auto* lbl = new QLabel(c.first, cell);
+                h->addWidget(lbl);
+                const QString tip = QString::fromUtf8(paramTip(c.first));
+                if (!tip.isEmpty()) {
+                    lbl->setToolTip(tip);
+                    c.second->setToolTip(tip);
+                }
+            }
+            h->addWidget(c.second, 1);
+            grid->addWidget(cell, i / cols, i % cols);
+            i++;
         }
         leftLay->addWidget(grp);
     };
@@ -161,7 +178,7 @@ void SettingsWidget::buildUi()
     roiMargin_ = makeDouble(formWidget, workFilter_.roi_margin, 0.0, 1.0, 0.05, 2);
     roiFF_     = makeInt   (formWidget, workFilter_.roi_full_frame_interval, 1, 1000);
 
-    addGroup("滤波参数", {
+    addGridGroup("滤波参数", 2, {
         {"alpha_min",  alphaMin_},
         {"alpha_max",  alphaMax_},
         {"vel_alpha",  velAlpha_},
@@ -182,7 +199,7 @@ void SettingsWidget::buildUi()
     refineEdges_->setCurrentIndex(workEdges_);
     refineEdges_->setMinimumWidth(90);
 
-    addGroup("检测参数", {
+    addGridGroup("检测参数", 3, {
         {"quad_decimate", quadDec_},
         {"nthreads",      nThreads_},
         {"refine_edges",  refineEdges_},
@@ -197,7 +214,7 @@ void SettingsWidget::buildUi()
                               "改动与端口/波特率一样，点「应用」后下次按「开始」时生效。\n"
                               "运行中要立刻停发帧，请用「启用 PID 下行」/「定点量测下行」（即时热更）。");
     serialPort_ = new QComboBox(formWidget);
-    serialPort_->setMinimumWidth(150);
+    serialPort_->setMinimumWidth(110);   // 网格里只占 1/3 列宽
     serialPort_->setToolTip("USB-RF / 串口设备所在的 COM 口。\n"
                             "「自动」＝按编号取第一个能打开的口，多串口机器上可能挑错，"
                             "建议明确选中自己的设备；刚插上设备时点「刷新」重新枚举。");
@@ -218,8 +235,8 @@ void SettingsWidget::buildUi()
     portRowLay->addWidget(serialPort_, 1);
     portRowLay->addWidget(refreshPortsBtn_);
 
-    addGroup("串口（下次开始检测生效）", {
-        {"",       serialEnable_},   // 勾选框自带文字，行标签留空免得重复
+    addGridGroup("串口（下次开始检测生效）", 3, {
+        {"",       serialEnable_},   // 勾选框自带文字
         {"端口",   portRow},
         {"波特率", serialBaud_},
     });
