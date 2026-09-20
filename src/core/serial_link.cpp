@@ -3,6 +3,8 @@
 #ifdef _WIN32
 
 bool SerialLink::open(const char* port, int baud) {
+    close();   // 幂等：必须先关旧句柄。否则覆盖 h 会泄漏句柄，且该端口一直被本进程占着
+               // （掉线/重连路径下 h 可能仍是有效值，直接 CreateFile 既失败又泄漏）
     h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
@@ -24,33 +26,25 @@ bool SerialLink::open(const char* port, int baud) {
     // 端口空闲时 ReadFile 会一直等到总超时（1×128+10 ≈ 138 ms）才返回 —— 这段时间
     // 调用方若还握着串口锁，就会把发送节拍和其他线程的查询一起卡住（实测：检测线程
     // 每帧的 connectedPort() 因此随机停 40 ms+，帧率直接减半；下行也从 20 Hz 掉到 7 Hz）。
+    // 写侧相反：必须给总超时。WriteTotalTimeout* 为 0 = **无限等待**，端口挂住
+    // （对端不取数据、缓冲区写满）时 WriteFile 会永久阻塞，进而让
+    // FixedRateTransmitter::stop() 的 join() 不返回 —— 而 stop 是从 GUI 用
+    // BlockingQueued 调的，界面会直接卡死。
     COMMTIMEOUTS to = {};
     to.ReadIntervalTimeout = MAXDWORD;
     to.ReadTotalTimeoutMultiplier = 0;
     to.ReadTotalTimeoutConstant = 0;
+    to.WriteTotalTimeoutMultiplier = 0;
+    to.WriteTotalTimeoutConstant = 200;   // 写最多等 200ms，超时按写失败走重连
     SetCommTimeouts(h, &to);
     DCB dcb = {};
     dcb.DCBlength = sizeof(DCB);
     if (!GetCommState(h, &dcb)) { last_error = "config_failed"; close(); return false; }
 
-    static const DWORD rates[] = {CBR_9600, CBR_14400, CBR_19200, CBR_38400,
-                                   CBR_57600, CBR_115200, CBR_128000, CBR_256000};
-    DWORD target = CBR_9600;
-    for (DWORD r : rates) {
-        int rate_val = 0;
-        switch (r) {
-            case CBR_9600:   rate_val = 9600;   break;
-            case CBR_14400:  rate_val = 14400;  break;
-            case CBR_19200:  rate_val = 19200;  break;
-            case CBR_38400:  rate_val = 38400;  break;
-            case CBR_57600:  rate_val = 57600;  break;
-            case CBR_115200: rate_val = 115200; break;
-            case CBR_128000: rate_val = 128000; break;
-            case CBR_256000: rate_val = 256000; break;
-        }
-        if (rate_val == baud) { target = r; break; }
-    }
-    dcb.BaudRate = target;
+    // BaudRate 直接用请求值：CBR_* 常量本身就等于数值（CBR_57600 == 57600），
+    // 原来那张映射表唯一的效果是「不在表里就静默退回 9600」，而界面与日志按请求值
+    // 显示 → 用户以为 57600、实际跑 9600（手改 QSettings 就能触发）。
+    dcb.BaudRate = (DWORD)baud;
     dcb.ByteSize = 8;
     dcb.Parity   = NOPARITY;
     dcb.StopBits = ONESTOPBIT;
@@ -58,6 +52,7 @@ bool SerialLink::open(const char* port, int baud) {
     last_port = port;
     last_baud = baud;
     last_error.clear();
+    read_fail_count_ = 0;
     std::cout << "[SERIAL] " << port << " " << baud << " 8N1 OK" << std::endl;
     return true;
 }
@@ -65,16 +60,35 @@ bool SerialLink::open(const char* port, int baud) {
 int SerialLink::receive(char* buf, int max_len) {
     if (h == INVALID_HANDLE_VALUE || max_len <= 0) return 0;
     DWORD read = 0;
-    if (ReadFile(h, buf, (DWORD)max_len, &read, NULL))
+    if (ReadFile(h, buf, (DWORD)max_len, &read, NULL)) {
+        read_fail_count_ = 0;
         return (int)read;
+    }
+    // 读失败 = 链路出事。**不猜具体错误码**：非阻塞读配置下，健康端口只会成功返回
+    // 0 字节、不会报错；而拔线时驱动返回的码因芯片/驱动而异（实测常见的就有
+    // ERROR_SEM_TIMEOUT / ERROR_GEN_FAILURE / ERROR_NOT_READY /
+    // ERROR_DEVICE_NOT_CONNECTED / ERROR_OPERATION_ABORTED —— 白名单一定会漏）。
+    // 连续 3 次才判死，滤掉线路噪声引起的偶发错误；判死后关句柄，让上层走自动重连
+    // （否则拔线后在"没在发帧"时界面会一直显示「已连接」）。
+    if (++read_fail_count_ >= 3) {
+        last_error = "device_lost";
+        close();
+    }
     return 0;
 }
 
 bool SerialLink::write(const uint8_t* data, int len) {
     if (h == INVALID_HANDLE_VALUE || len <= 0) return false;
-    DWORD written = 0;
-    if (!WriteFile(h, data, (DWORD)len, &written, NULL) || written != (DWORD)len)
-        return false;
+    // 驱动缓冲接近满时 WriteFile 可能只写一部分：把剩余字节补完，别让对端收到
+    // 截断帧（截断帧只能靠 0xAA55 重扫恢复，等于白丢一帧）。
+    int sent = 0;
+    while (sent < len) {
+        DWORD written = 0;
+        if (!WriteFile(h, data + sent, (DWORD)(len - sent), &written, NULL))
+            return false;
+        if (written == 0) return false;   // 写超时可能返回 0 字节，防死循环
+        sent += (int)written;
+    }
     return true;
 }
 

@@ -100,7 +100,7 @@ void SerialPanel::setFollowLink(bool connected, bool retrying, int attempt,
 void SerialPanel::setFollowIdle(bool enableSerial)
 {
     followShowIdle_ = true;
-    followIdleText_ = enableSerial ? "跟随检测 · 未运行" : "串口未启用（设置菜单勾选「串口发送」）";
+    followIdleText_ = enableSerial ? "跟随检测 · 未运行" : "串口未启用（参数页勾选「启用串口」）";
     renderState();
 }
 

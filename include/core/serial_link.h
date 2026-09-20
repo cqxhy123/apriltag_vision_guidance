@@ -25,8 +25,10 @@ struct SerialLink {
     // Saved for reconnect
     std::string last_port;
     int         last_baud = 9600;
+    // 连续读失败计数（判"设备拔了"用，见 receive()）
+    int         read_fail_count_ = 0;
     // Machine-readable reason of the last failed open(); empty on success.
-    // Codes: no_com / not_found / access_denied / in_use / open_failed / config_failed
+    // Codes: no_com / not_found / access_denied / in_use / open_failed / config_failed / device_lost
     std::string last_error;
 #else
     bool open(const char*) { return false; }

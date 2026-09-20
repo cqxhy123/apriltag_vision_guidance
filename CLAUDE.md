@@ -55,7 +55,7 @@ Key layers:
   per-frame detection loop), `flight_view` (status pill + channel cards,
   reused as the data-page left column), `monitor_page` (flight monitor host),
   `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`
-  (调试 rail「参数」内嵌页 —— 唯一的参数入口，含**串口端口/波特率**下拉（端口用 core 的 `list_serial_ports()`）；飞行 rail 不设参数入口，模态 `SettingsDialog` 已于 2026-09-20 删除),
+  (调试 rail「参数」内嵌页 —— 唯一的参数入口，含**串口**配置：勾选「启用串口」（总开关的唯一入口）+ 端口（core 的 `list_serial_ports()`）+ 波特率；飞行 rail 不设参数入口，模态 `SettingsDialog` 已于 2026-09-20 删除),
   `calibration_wizard_widget`/`calibration_dialog` (仅模态：调试页**没有**常驻标定页，
   标定只在「开始/打开摄像头 → 设备选择器 → 新建设备…/重新标定…」链里发起；标定目标 = 登记设备 key;
   空格=捕获走向导级 `QShortcut`（仅对话框 active 时启用），参数框 `editingFinished` 回收内嵌 QLineEdit 焦点
@@ -111,7 +111,9 @@ Shared functions used by both the app and tests: `deploy_qt_runtime` (post-build
 - **界面卡顿（按钮/切页/菜单钝而画面正常）通常出在显示侧，不在采集侧**：GUI 线程每帧要做 QImage 拷贝 + 平滑缩放 + 与 QOpenGLWidget 合成，成本随**输入分辨率与帧率**线性涨；无线图传/USB 采集卡常见协商到 720p/1080p 或高帧率，原有的「检测多少帧就显示多少帧」会直接把 GUI 线程占满。故显示帧独立限流 + 预缩放（见 Data flow 的 `frameReady` 两道闸门）。诊断读数在系统栏：CAM = 源 · **实际分辨率** · **协商后端** · **实测采集帧率**（`CaptureThread::measured_fps`），LAT 吃紧时附 **UI n ms** = GUI 线程每帧刷新耗时（`guiCostEwmaMs_`）。FPS 明显低于「采集」= 瓶颈在检测/显示；两者接近而 UI 高 = 显示侧。
 - `src/gui/platform_utils.cpp` (Qt, `QCoreApplication`) is the one "core-ish" file kept out of `agv_core`; it stays app-side.
 - Serial I/O is Win32-only (`#ifdef _WIN32` in `include/core/serial_link.h`); non-Windows paths are stubs.
-- **串口读必须配成「立即返回」**（`ReadIntervalTimeout=MAXDWORD` + 总超时 0，见 `serial_link.cpp::open`）：有限超时下端口空闲时 `ReadFile` 会一直等到总超时（旧配置 `1×128+10 ≈ 138ms`）才返回，而 `readIncoming()` 是**握着 `io_mtx_`** 调的 → ① 发送节拍被压到 ~7Hz（不是 20Hz）② 任何查串口状态的线程都随机停几十毫秒 —— 检测线程每帧的 `transmitter_->connectedPort()` 正是如此，实测「快照+emit」阶段 42–57ms → 检测帧率 30→15fps（`处理` 读数可证：检测本身只 2.2ms）。配套：`connectedPort()` 改读端口名缓存（`port_mtx_`），**实时路径与串口 I/O 的锁必须分开**（锁序固定 `io_mtx_ → port_mtx_`）；读端改为循环抽空驱动缓冲（每 tick 最多 16 次），避免非阻塞读后丢字节。 `list_serial_ports()` 供 GUI 端口下拉枚举（QueryDosDevice，不盲目试 CreateFileA）。
+- **串口读必须配成「立即返回」**（`ReadIntervalTimeout=MAXDWORD` + 总超时 0，见 `serial_link.cpp::open`）：有限超时下端口空闲时 `ReadFile` 会一直等到总超时（旧配置 `1×128+10 ≈ 138ms`）才返回，而 `readIncoming()` 是**握着 `io_mtx_`** 调的 → ① 发送节拍被压到 ~7Hz（不是 20Hz）② 任何查串口状态的线程都随机停几十毫秒 —— 检测线程每帧的 `transmitter_->connectedPort()` 正是如此，实测「快照+emit」阶段 42–57ms → 检测帧率 30→15fps（`处理` 读数可证：检测本身只 2.2ms）。配套：`connectedPort()` 改读端口名缓存（`port_mtx_`），**实时路径与串口 I/O 的锁必须分开**（锁序固定 `io_mtx_ → port_mtx_`）；读端改为循环抽空驱动缓冲（每 tick 最多 16 次），避免非阻塞读后丢字节。
+- **串口写必须给总超时**（`WriteTotalTimeoutConstant`，现 200ms）：0 = 无限等待，端口挂住时 `WriteFile` 永久阻塞 → `FixedRateTransmitter::stop()` 的 `join()` 不返回，而 stop 是从 GUI 用 BlockingQueued 调的 ⇒ **界面卡死/关不掉**。另两条硬化：`SerialLink::open()` 入口先 `close()`（旧句柄不关会泄漏且端口一直被占）、`receive()` 读失败时按 `GetLastError` 区分「设备没了」（`device_lost` → 立即判链路断开，否则没在发帧时拔线永远显示「已连接」）与「暂时没数据」。
+- **串口开关只有一处**：参数页「串口 → 启用串口」（原先菜单里的「串口发送」快捷项已取消 —— 同一个开关两处呈现只会带来两套操作节奏）。它**不持久化**（每次启动回到关闭；串口下行安全相关，别让它开过一次就永久开），属参数页那套「点应用 → 下次开始检测生效」的规矩，运行中该组锁定 —— 因此**不存在「改了但还没生效」的中间态**，状态栏无需额外提示。运行中要**立刻停发帧**，用「启用 PID 下行」/「定点量测下行」（热更即时生效）。
 - **串口「自动」= 按编号取第一个能打开的口**（`open_serial_auto`）：机器上有蓝牙虚拟口/板子调试口时会挑错，界面只显示"串口 COMx 已连接"。故端口可在「参数」页明确选择（+「刷新」重新枚举）；波特率同样在参数页选，两端必须一致（PC 默认 57600 8N1）。
 - The OpenCV DLL dir is resolved automatically for install and for `ctest` PATH; for running the app exe directly from a shell you may need that dir on `PATH` (windeployqt does not copy OpenCV).
 - windeployqt warns "Cannot find Visual Studio installation directory" when not run under vcvars; Qt DLLs are still deployed, but the VC++ redist copy step is skipped unless `VCToolsRedistDir` is set (run from a developer prompt).

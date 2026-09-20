@@ -3,7 +3,6 @@
 #include <QObject>
 #include <QImage>
 #include <QTimer>
-#include <QMutex>
 #include <QString>
 #include <QVector>
 
@@ -86,6 +85,10 @@ struct DetectionStatus
     std::string serialReason;   // 中文失败原因 (empty when healthy/idle)
     int  serialRetryAttempt = 0;
     bool serialRetrying = false;
+    // **本次运行**是否启用串口（= worker 启动时的快照；False 时 LinkIdle）。
+    // 「启用串口」（参数页）只在 idle 时可改、且运行中锁定，故这个快照与 GUI 侧
+    // 不会在运行中不一致 —— 保留它只为让状态栏按"实际生效的"显示。
+    bool serialEnabled = false;
 
     // 采集源显示：camera "CAM 0 · 1280×720" / video "VIDEO · …"
     std::string camInfo;
@@ -212,7 +215,7 @@ private:
     std::atomic<bool> running_{false};
     // 上一帧是否仍未被显示侧消费（跨线程背压）
     std::atomic<bool> frameInFlight_{false};
-    mutable QMutex statusMutex_;
+    // 只在 worker 线程内读写（对外一律走 statusChanged 信号），故无需加锁
     DetectionStatus currentStatus_;
 
     // ── FPS stats ──

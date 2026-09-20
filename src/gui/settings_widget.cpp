@@ -191,6 +191,11 @@ void SettingsWidget::buildUi()
     // ═══ 串口（连接参数，与检测参数一样「下次开始检测生效」）═══════════════
     // 端口必须能选：DetectionWorker 在 start() 里才开串口，而"自动"是取编号最小的
     // 那个口 —— 机器上还有别的串口（蓝牙虚拟口、板子调试口）时会连错。
+    serialEnable_ = new QCheckBox("启用串口", formWidget);
+    serialEnable_->setToolTip("串口总开关（这是唯一入口，菜单里那个快捷项已取消）。\n"
+                              "默认关闭以保证地面安全，且**不记忆**：每次启动都回到关闭。\n"
+                              "改动与端口/波特率一样，点「应用」后下次按「开始」时生效。\n"
+                              "运行中要立刻停发帧，请用「启用 PID 下行」/「定点量测下行」（即时热更）。");
     serialPort_ = new QComboBox(formWidget);
     serialPort_->setMinimumWidth(150);
     serialPort_->setToolTip("USB-RF / 串口设备所在的 COM 口。\n"
@@ -214,6 +219,7 @@ void SettingsWidget::buildUi()
     portRowLay->addWidget(refreshPortsBtn_);
 
     addGroup("串口（下次开始检测生效）", {
+        {"",       serialEnable_},   // 勾选框自带文字，行标签留空免得重复
         {"端口",   portRow},
         {"波特率", serialBaud_},
     });
@@ -381,7 +387,7 @@ void SettingsWidget::applyLock()
     QList<QWidget*> editors = {
         alphaMin_, alphaMax_, refArea_, resetN_, warmupN_, maxRpe_,
         roiMargin_, roiFF_, quadDec_, nThreads_, refineEdges_,
-        serialPort_, serialBaud_, refreshPortsBtn_   // 串口连接参数：下次开始生效
+        serialEnable_, serialPort_, serialBaud_, refreshPortsBtn_   // 串口连接参数：下次开始生效
     };
     for (auto* w : editors)
         if (w) w->setEnabled(!detecting_);
@@ -442,8 +448,14 @@ int SettingsWidget::serialBaud() const
     return v.isValid() ? v.toInt() : 57600;
 }
 
-void SettingsWidget::setSerialConfig(const QString& port, int baud)
+bool SettingsWidget::serialEnabled() const
 {
+    return serialEnable_ ? serialEnable_->isChecked() : false;
+}
+
+void SettingsWidget::setSerialConfig(bool enabled, const QString& port, int baud)
+{
+    if (serialEnable_) serialEnable_->setChecked(enabled);
     if (serialBaud_) {
         const int bi = serialBaud_->findData(baud);
         if (bi >= 0) serialBaud_->setCurrentIndex(bi);

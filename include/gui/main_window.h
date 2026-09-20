@@ -74,6 +74,7 @@ private:
     void applySettingsValues();            // embedded settings -> members (+hot update)
     void refreshSettingsWidget();          // members -> embedded settings UI
     void renderSerialState(const DetectionStatus& status);   // sysbar serial tri-state
+    QString serialPortHint();   // 「未启用」时附带提示检测到的串口（2s 缓存）
     void forwardSerialPanels(const DetectionStatus& status); // follow-mode panels
 
     // Mode switch: Debug (index 0) | Flight (index 1)
@@ -104,6 +105,8 @@ private:
     QLabel* sysLatencyValue_ = nullptr;
     QString latTipBase_;                 // LAT 的静态说明（动态追加分项明细用）
     QLabel* sysSerialLabel_ = nullptr;   // lives in the system bar, not the status bar
+    QString detectedPortsText_;          // 「未启用」提示的串口扫描结果（2s 缓存）
+    qint64  portScanMs_ = 0;
     QLabel* sysTxLabel_ = nullptr;       // lives in the system bar, not the status bar
     QPushButton* sysStartBtn_ = nullptr;
     QPushButton* sysStopBtn_ = nullptr;
@@ -131,9 +134,8 @@ private:
     int     serialBaud_     = 57600;
 
     // Mode toggles (mirrored in menu) — refs kept so loadSettings can restore check state
-    bool enableSerial_ = false;   // 持久化到注册表（安全默认：关闭）
+    bool enableSerial_ = false;   // 串口总开关（唯一入口=参数页「启用串口」；不持久化）
     bool enableCsv_    = true;    // 不持久化 — 每次启动默认开启，会话内关闭只影响本次
-    QAction* serialToggleAction_ = nullptr;
     QAction* csvToggleAction_    = nullptr;
 
     DetectionStatus::State lastState_ = DetectionStatus::Idle;

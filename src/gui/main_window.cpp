@@ -6,6 +6,8 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QStringList>
 #include <QMessageBox>
 #include <QDialog>
 #include <QFile>
@@ -24,6 +26,7 @@
 
 #include "device_picker_dialog.h"
 #include "device_store.h"
+#include "serial_link.h"     // list_serial_ports()（未启用时的串口提示）
 #include "settings_widget.h"
 #include "monitor_page.h"
 #include "pose_3d_widget.h"
@@ -381,7 +384,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
 
     sysSerialLabel_ = new QLabel("串口 --");
     sysSerialLabel_->setObjectName("sysMetricLabel");
-    sysSerialLabel_->setToolTip("串口三态：绿=已连接 · 黄=自动重连 · 红=失败原因");
+    sysSerialLabel_->setToolTip("串口三态：绿=已连接 · 黄=自动重连 · 红=失败原因；未启用时右侧提示系统检测到的串口（每 2s 扫一次）");
     row->addWidget(sysSerialLabel_);
     auto* sepSerial = new QLabel("·");
     sepSerial->setObjectName("sysSeparator");
@@ -489,13 +492,6 @@ void MainWindow::setupMenus()
     // ── 设置菜单 ────────────────────────────────────────────────────
     QMenu* settingsMenu = menuBar()->addMenu("设置(&S)");
 
-    serialToggleAction_ = settingsMenu->addAction("串口发送");
-    serialToggleAction_->setCheckable(true);
-    serialToggleAction_->setChecked(enableSerial_);
-    connect(serialToggleAction_, &QAction::toggled, this, [this](bool on) {
-        enableSerial_ = on;
-    });
-
     csvToggleAction_ = settingsMenu->addAction("CSV 日志");
     csvToggleAction_->setCheckable(true);
     csvToggleAction_->setChecked(enableCsv_);
@@ -522,6 +518,7 @@ void MainWindow::applySettingsValues()
     detectEdges_    = settingsWiz_->refineEdges();
     serialPort_     = settingsWiz_->serialPort();   // 下次开始检测生效（与其它一致）
     serialBaud_     = settingsWiz_->serialBaud();
+    enableSerial_   = settingsWiz_->serialEnabled();   // 串口开关的唯一入口（参数页）
     if (worker_)
         QMetaObject::invokeMethod(worker_, "updateFilterConfig",
             Qt::QueuedConnection, Q_ARG(FilterConfig, workFilter_));
@@ -532,7 +529,7 @@ void MainWindow::refreshSettingsWidget()
     if (!settingsWiz_) return;
     settingsWiz_->setValues(workFilter_, detectDecimate_,
                             detectThreads_, detectEdges_);
-    settingsWiz_->setSerialConfig(serialPort_, serialBaud_);
+    settingsWiz_->setSerialConfig(enableSerial_, serialPort_, serialBaud_);
 }
 
 // ─── Worker ───────────────────────────────────────────────────────────
@@ -855,12 +852,35 @@ void MainWindow::renderSerialState(const DetectionStatus& status)
             txt += QString("·重试%1").arg(status.serialRetryAttempt);
         tier = "Error";
         break;
-    default:   // LinkIdle — 未启用 / 未运行
-        txt = enableSerial_ ? "串口 未连接" : "串口 未启用";
+    default:   // LinkIdle — 本次运行没启用串口，或检测已停止
+        // 「启用串口」只在参数页、且运行中该组锁定 → enableSerial_ 与 worker 快照
+        // 不可能在运行中不一致，故不需要"待生效"那套提示（曾经的菜单快捷开关已删）。
+        txt = (status.serialEnabled || enableSerial_) ? "串口 未连接" : "串口 未启用";
+        txt += serialPortHint();
         break;
     }
     sysSerialLabel_->setText(txt);
     applyStatusTier(sysSerialLabel_, "serialState", tier);
+}
+
+// 「未启用」时顺带提示系统里检测到的串口：现场起飞前一眼就能发现「忘了勾选启用串口」
+// （或"线没插好"）。枚举走 QueryDosDevice，2s 缓存一次即可，不必每帧扫。
+QString MainWindow::serialPortHint()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (detectedPortsText_.isEmpty() || now - portScanMs_ > 2000) {
+        portScanMs_ = now;
+        const auto ports = list_serial_ports();
+        if (ports.empty()) {
+            detectedPortsText_ = " · 未检测到串口";
+        } else {
+            QStringList names;
+            for (const auto& p : ports)
+                names << QString::fromStdString(p);
+            detectedPortsText_ = " · 检测到 " + names.join('/');
+        }
+    }
+    return detectedPortsText_;
 }
 
 // 转发检测串口链路状态给两个串口面板（跟随检测模式下显示）
@@ -927,8 +947,11 @@ void MainWindow::saveSettings()
 {
     QSettings s("BUAA", "AprilTagTest");
     s.setValue("geometry", saveGeometry());
-    s.setValue("enableSerial",   enableSerial_);
-    // enableCsv 不持久化 — 每次启动默认开启，会话内关闭只影响本次运行
+    // enableSerial 不持久化：串口下行是安全相关的，每次启动都回到关闭（与帮助里
+    // "默认关闭以保证地面安全"一致 —— 持久化会让"开过一次"变成永久开）。
+    // 顺手删掉旧版本留下的键，免得它继续误导。
+    s.remove("enableSerial");
+    // enableCsv 也不持久化 — 每次启动默认开启，会话内关闭只影响本次运行
 
     // Detection / serial params — survive restarts
     s.setValue("detectDecimate", detectDecimate_);
@@ -976,7 +999,7 @@ void MainWindow::loadSettings()
     QSettings s("BUAA", "AprilTagTest");
     if (s.contains("geometry"))  restoreGeometry(s.value("geometry").toByteArray());
 
-    enableSerial_   = s.value("enableSerial",   false).toBool();
+    enableSerial_   = false; // 不持久化：每次启动都回到关闭（安全默认）；旧注册表键已弃用
     enableCsv_      = true;  // 每次启动默认开启 CSV；会话内取消勾选仅对本次生效
 
     // Restore detection / serial params
@@ -1021,7 +1044,6 @@ void MainWindow::loadSettings()
         workFilter_.pose_feedback_enabled).toBool();
 
     // Menu toggles must reflect the restored state (fixes stale checkmarks)
-    if (serialToggleAction_) serialToggleAction_->setChecked(enableSerial_);
     if (csvToggleAction_)    csvToggleAction_->setChecked(enableCsv_);
 
     // Keep the embedded 参数 page in sync with restored values.

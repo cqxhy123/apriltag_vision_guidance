@@ -51,6 +51,7 @@ static std::string serialReasonZh(const std::string& code)
     if (code == "in_use")        return "端口被占用";
     if (code == "config_failed") return "串口参数配置失败";
     if (code == "open_failed")   return "串口打开失败";
+    if (code == "device_lost")   return "设备已断开（USB 拔出？）";
     return "";
 }
 
@@ -342,6 +343,7 @@ void DetectionWorker::stop()
     currentStatus_.serialRetryAttempt = 0;
     currentStatus_.serialRetrying = false;
     currentStatus_.txHz = 0;
+    currentStatus_.serialEnabled = false;   // 已停止：状态栏回到"按开关显示"那套
     emit statusChanged(currentStatus_);
 }
 
@@ -666,6 +668,7 @@ void DetectionWorker::processNextFrame()
     s.procMs = procMsAvg_;
     s.procDetail = procDetail_;
     s.camInfo = camInfo_;
+    s.serialEnabled = enableSerial_;   // 本次运行的快照（GUI 勾选只影响下次）
     s.distance = fused.valid ? fused.distance : 0.0;
     s.tagCount = fused.tag_count;
     s.tagTotal = (int)tagConfigs_.size();
@@ -675,10 +678,7 @@ void DetectionWorker::processNextFrame()
     // 置信度: 基于标签总像素面积 / 参考面积, 0-100
     s.confidence = (int)std::min(100.0, 100.0 * fused.total_area / filterConfig_.ref_area);
     applyLinkState(s);   // fills serial* fields incl. drop/retry detection
-    {
-        QMutexLocker lk(&statusMutex_);
-        currentStatus_ = s;
-    }
+    currentStatus_ = s;  // 只有本线程用（对外走 statusChanged 信号），无需加锁
     emit statusChanged(s);
 
     // 实时串口收发（跟随检测）：把最近一帧 TX hex + 自上次以来的 RX 原始字节发给 GUI

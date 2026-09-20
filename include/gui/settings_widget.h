@@ -37,12 +37,13 @@ public:
     int     refineEdges()  const { return workEdges_;    }
     QString serialPort() const;          // "auto" 或 "COMx"
     int     serialBaud() const;
+    bool    serialEnabled() const;
 
     // Resync UI + working copy from outside (e.g. after modal dialog Apply).
     void setValues(const FilterConfig& filter, double decimate,
                    int threads, int edges);
     // 串口连接参数（同属"下次开始检测生效"）：端口可能刚插/刚拔，这里会重新枚举。
-    void setSerialConfig(const QString& port, int baud);
+    void setSerialConfig(bool enabled, const QString& port, int baud);
     void setDetecting(bool detecting);
 
 signals:
@@ -86,6 +87,7 @@ private:
     QComboBox      *refineEdges_ = nullptr;
 
     // ── 串口连接参数（下次开始检测生效）──
+    QCheckBox   *serialEnable_  = nullptr;   // 串口总开关的唯一入口（不持久化）
     QComboBox   *serialPort_    = nullptr;   // data = "auto" 或 "COMx"
     QComboBox   *serialBaud_    = nullptr;   // data = int 波特率
     QPushButton *refreshPortsBtn_ = nullptr;
