@@ -70,8 +70,6 @@ set(GUI_HEADERS
     include/gui/platform_utils.h
     include/gui/flight_view.h
     include/gui/monitor_page.h
-    include/gui/settings_widget.h
-    include/gui/calibration_wizard_widget.h
 )
 
 set(GUI_RESOURCES
@@ -134,12 +132,10 @@ install_windows_runtime(apriltag_vision_guidance)
 install(DIRECTORY config/         DESTINATION config)
 install(DIRECTORY calibration/    DESTINATION calibration
     PATTERN "*.yml" EXCLUDE
-    PATTERN "devices.txt" EXCLUDE
-    PATTERN "images" EXCLUDE)
+    PATTERN "devices.txt" EXCLUDE)
 
-# Create empty runtime directories
+# Create the CSV output dir up front so the shipped app has somewhere to log;
+# the app creates any other runtime dir it needs (calibration/ 由 calDir() 自建).
 install(CODE [[
-    file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/videos")
     file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/output/csv")
-    file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/output/plot")
 ]])

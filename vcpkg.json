@@ -1,9 +1,0 @@
-{
-  "name": "apriltag-test",
-  "version": "2.0",
-  "dependencies": [
-    "qt6-base",
-    "qt6-charts"
-  ],
-  "builtin-baseline": "e6ed7c5be05eaedc2d06ee3e51bd059409429c5e"
-}

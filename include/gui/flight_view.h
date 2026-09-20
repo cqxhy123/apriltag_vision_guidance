@@ -33,7 +33,6 @@ private:
         QLabel* unit = nullptr;    // unit text
     };
 
-    void rebuildChannels();
     void render();
 
     // Resolve a channel def to its current value. Returns false when the

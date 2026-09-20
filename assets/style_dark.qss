@@ -24,7 +24,7 @@ QMainWindow {
 
 /* ─── Focus ring — keyboard navigation visibility ──────────────────── */
 QPushButton:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
-QLineEdit:focus, QCheckBox:focus, QToolButton:focus {
+QLineEdit:focus, QCheckBox:focus {
 	border: 1px solid #FFFFFF;
 }
 
@@ -87,7 +87,9 @@ QLabel#sysMetricLabel {
 	color: #93A3B3; font-size: 8pt; font-weight: 600;
 	letter-spacing: 0.35px; padding: 0 2px;
 }
-QLabel#sysMetricValue {
+/* #sysMetric = 基名：applyStatusTier 在 tier 为空（延迟正常）时设的就是它，
+   缺这条 LAT 会退化成通用 QLabel 样式、和 FPS/CAM 不一致 */
+QLabel#sysMetric, QLabel#sysMetricValue {
 	color: #FFFFFF; font-size: 9pt; font-weight: 700;
 	padding: 0 10px 0 2px;
 }
@@ -253,21 +255,6 @@ QComboBox QAbstractItemView {
 	selection-color: #FFFFFF;
 }
 
-QToolButton {
-	border: 1px solid #2E3B47;
-	border-radius: 6px;
-	padding: 4px 8px;
-	background-color: #1A242E;
-	color: #FFFFFF;
-}
-QToolButton:hover {
-	background-color: #24303D;
-	border-color: #4A5A68;
-}
-QToolButton:pressed {
-	background-color: #2A3642;
-}
-
 /* ─── Check Box ────────────────────────────────────────────────────── */
 QCheckBox { font-size: 9pt; color: #FFFFFF; spacing: 8px; }
 QCheckBox::indicator {
@@ -279,24 +266,6 @@ QCheckBox::indicator {
 QCheckBox::indicator:hover { border-color: #5A6B7A; }
 QCheckBox::indicator:checked {
 	background-color: #34D399; border-color: #34D399;
-}
-
-/* ─── Table ────────────────────────────────────────────────────────── */
-QTableWidget {
-	background-color: #121A22;
-	border: 1px solid #2E3B47;
-	border-radius: 8px;
-	gridline-color: transparent;
-	font-size: 9pt;
-	color: #FFFFFF;
-}
-QTableWidget::item { padding: 5px 8px; }
-QTableWidget::item:selected { background: #2E3B47; color: #FFFFFF; }
-QHeaderView::section {
-	background-color: #0F161E; border: none;
-	border-bottom: 1px solid #222C37;
-	border-right: 1px solid #1A242E;
-	padding: 5px 8px; color: #C6D0DA; font-size: 8pt; font-weight: 700;
 }
 
 /* ─── Scroll Bar / Splitter ────────────────────────────────────────── */

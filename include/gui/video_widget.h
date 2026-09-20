@@ -18,7 +18,6 @@ public:
     Q_INVOKABLE void displayFrame(const QImage& frame);
     void clear();
 
-    QSize minimumSizeHint() const override { return QSize(320, 180); }
     QSize sizeHint() const override { return QSize(640, 360); }
     bool hasHeightForWidth() const override { return true; }
     int  heightForWidth(int w) const override;

@@ -1,6 +1,5 @@
 # CMake generated
 build*/
-out/
 CMakeUserPresets.json
 CMakeCache.txt
 CMakeFiles/
@@ -38,9 +37,8 @@ Release/
 packaged/*
 !packaged/setup.iss
 
-# Auto-generated output (CSV logs, plots, layout PNGs)
+# Auto-generated output (CSV logs, layout PNGs)
 output/csv/
-output/plot/
 output/layout/
 
 # Python
@@ -57,9 +55,7 @@ __pycache__/
 
 # Local dev tooling / runtime dirs
 .qt/
-.workbuddy/
 .vscode/
-_verify/
 videos/
 
 # Claude Code local settings (machine-specific, not shared)

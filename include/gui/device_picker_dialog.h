@@ -9,13 +9,9 @@
 #include "device_registry.h"
 
 class QListWidget;
-class QListWidgetItem;
 class QLabel;
 class QLineEdit;
-class QComboBox;
 class QPushButton;
-class QSpinBox;
-class QCheckBox;
 
 // ─── 设备选择/管理对话框 ────────────────────────────────────────────────
 // 摄像头↔标定文件对应关系的单一管理点：列出登记设备（note/key、绑定的

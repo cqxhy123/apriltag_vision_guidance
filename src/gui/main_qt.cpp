@@ -25,7 +25,6 @@ int main(int argc, char* argv[])
 
     // Register cross-thread signal/slot argument types
     qRegisterMetaType<DetectionSnapshot>("DetectionSnapshot");
-    qRegisterMetaType<TagSnapshot>("TagSnapshot");
     qRegisterMetaType<DetectionConfig>("DetectionConfig");
     qRegisterMetaType<FilterConfig>("FilterConfig");
     qRegisterMetaType<DetectionStatus>("DetectionStatus");

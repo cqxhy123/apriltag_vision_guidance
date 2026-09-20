@@ -17,11 +17,7 @@ namespace token {
 
 // ── Surfaces ───────────────────────────────────────────────────────────
 inline QColor bgMain()          { return QColor("#0A0F14"); }
-// Surface used by code-level panels (e.g. the QChart background).
-inline QColor bgSurface()       { return QColor("#121A22"); }
 inline QColor bgInput()         { return QColor("#1A242E"); }
-inline QColor panelBorder()     { return QColor("#2A3642"); }   // hairline only
-inline QColor focusRing()       { return QColor("#FFFFFF"); }
 
 // ── Text ───────────────────────────────────────────────────────────────
 // All tokens below meet WCAG AA on bgMain (#0A0F14). Data values MUST use
@@ -35,9 +31,8 @@ inline QColor statusOk()        { return QColor("#34D399"); }
 inline QColor statusWarn()      { return QColor("#FBBF24"); }
 inline QColor statusError()     { return QColor("#F87171"); }
 
-// ── Charts (debug view) — muted, not neon ──────────────────────────────
-inline QColor chartDistance()   { return QColor("#48A7E8"); }
-inline QColor chartGrid()       { return QColor(42,58,72,120); }
+// ── Accent — 菜单图标着色（原图表系列色，图表已删，仅此处强调用色）────
+inline QColor accentBlue()      { return QColor("#48A7E8"); }
 
 // ── Pose 3D view (debug) — flat dark scene ─────────────────────────────
 inline QColor poseGridMajor()   { return QColor(58,74,92,150); }
@@ -82,10 +77,6 @@ inline QColor videoNoSignal()    { return QColor("#060A0E"); }
 inline QColor videoLetterbox()   { return QColor("#04070A"); }
 inline QColor videoOfflineIcon() { return QColor(92,108,122); }
 inline QColor videoOfflineText() { return QColor("#93A3B3"); }
-
-// ── Dialogs — preview placeholders & banners ───────────────────────────
-inline QColor previewBg()        { return QColor("#121A22"); }
-inline QColor previewBorder()    { return QColor(255,255,255,30); }
 
 // ── Pose 3D background gradient (scene backdrop corners) ───────────────
 inline QColor poseBgTopLeft()     { return QColor("#0D141C"); }

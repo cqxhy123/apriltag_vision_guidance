@@ -278,14 +278,12 @@ void DetectionWorker::start(const DetectionConfig& config)
     if (enableSerial_ && transmitter_) {
         if (transmitter_->isConnected()) {
             currentStatus_.serialState = DetectionStatus::LinkConnected;
-            currentStatus_.serialConnected = true;
             currentStatus_.serialPort = transmitter_->connectedPort();
             currentStatus_.serialReason.clear();
             currentStatus_.serialRetryAttempt = 0;
             currentStatus_.serialRetrying = false;
         } else {
             currentStatus_.serialState = DetectionStatus::LinkFailed;
-            currentStatus_.serialConnected = false;
             currentStatus_.serialPort = serialPort_;
             currentStatus_.serialReason = serialReasonZh(transmitter_->lastError());
             currentStatus_.serialRetryAttempt = 0;
@@ -293,7 +291,6 @@ void DetectionWorker::start(const DetectionConfig& config)
         }
     } else {
         currentStatus_.serialState = DetectionStatus::LinkIdle;
-        currentStatus_.serialConnected = false;
         currentStatus_.serialPort.clear();
         currentStatus_.serialReason.clear();
         currentStatus_.serialRetryAttempt = 0;
@@ -332,7 +329,6 @@ void DetectionWorker::stop()
 
     currentStatus_.state = DetectionStatus::Idle;
     currentStatus_.fps = 0.0;
-    currentStatus_.serialConnected = false;
     currentStatus_.serialState = DetectionStatus::LinkIdle;
     currentStatus_.serialReason.clear();
     currentStatus_.serialRetryAttempt = 0;
@@ -701,21 +697,9 @@ DetectionSnapshot DetectionWorker::buildSnapshot(
         snap.camR20=R.at<double>(2,0); snap.camR21=R.at<double>(2,1); snap.camR22=R.at<double>(2,2);
     }
 
-    for (const auto& tp : poses) {
-        TagSnapshot ts;
-        ts.id = tp.id;
-        ts.area_px = tp.area_px;
-        ts.distance_m = cv::norm(tp.tvec);
-        ts.rpe = tp.rpe;
-        ts.x_m = tp.tvec[0];
-        ts.y_m = tp.tvec[1];
-        ts.z_m = tp.tvec[2];
-        cv::Vec3d eu = rotationMatrixToEulerAngles(tp.R_tag_in_cam);
-        ts.roll_deg  = eu[0] * 180.0 / CV_PI;
-        ts.pitch_deg = eu[1] * 180.0 / CV_PI;
-        ts.yaw_deg   = eu[2] * 180.0 / CV_PI;
-        snap.tags.push_back(ts);
-    }
+    // 只带 id：3D 场景只问「这个 id 的板本帧被看到了吗」，其余逐标签量无人消费。
+    for (const auto& tp : poses)
+        snap.tags.push_back(TagSnapshot{tp.id});
 
     return snap;
 }
@@ -788,7 +772,6 @@ void DetectionWorker::applyLinkState(DetectionStatus& s)
     if (!enableSerial_ || !transmitter_) {
         serialWasConnected_ = false;
         s.serialState = DetectionStatus::LinkIdle;
-        s.serialConnected = false;
         s.serialReason.clear();
         s.serialRetryAttempt = 0;
         s.serialRetrying = false;
@@ -804,7 +787,6 @@ void DetectionWorker::applyLinkState(DetectionStatus& s)
         }
         serialWasConnected_ = true;
         s.serialState = DetectionStatus::LinkConnected;
-        s.serialConnected = true;
         s.serialReason.clear();
         s.serialRetryAttempt = 0;
         s.serialRetrying = false;
@@ -824,7 +806,6 @@ void DetectionWorker::applyLinkState(DetectionStatus& s)
         if (currentStatus_.serialReason.empty())
             currentStatus_.serialReason = "连接已断开，自动重连中";
     }
-    s.serialConnected = false;
     s.txHz = 0;
     // Mirror the timer-driven state machine into the per-frame status.
     s.serialState       = currentStatus_.serialState;
@@ -849,7 +830,6 @@ void DetectionWorker::onSerialRetryTimeout()
 
     // Publish "attempting" once before the (blocking) reopen below.
     currentStatus_.serialState = DetectionStatus::LinkConnecting;
-    currentStatus_.serialConnected = false;
     currentStatus_.serialRetrying = true;
     currentStatus_.serialRetryAttempt = serialRetryAttempt_;
     currentStatus_.serialReason = "正在尝试重新连接…";
@@ -864,7 +844,6 @@ void DetectionWorker::onSerialRetryTimeout()
         serialWasConnected_ = true;
         if (serialRetryTimer_) serialRetryTimer_->stop();
         currentStatus_.serialState = DetectionStatus::LinkConnected;
-        currentStatus_.serialConnected = true;
         currentStatus_.serialRetrying = false;
         currentStatus_.serialReason.clear();
         currentStatus_.serialPort = transmitter_->connectedPort();
@@ -873,7 +852,6 @@ void DetectionWorker::onSerialRetryTimeout()
         currentStatus_.txHz = 1000 / 20;
     } else {
         currentStatus_.serialState = DetectionStatus::LinkFailed;
-        currentStatus_.serialConnected = false;
         currentStatus_.serialRetrying = true;
         currentStatus_.serialRetryAttempt = serialRetryAttempt_;
         currentStatus_.serialReason = serialReasonZh(transmitter_->lastError());

@@ -17,20 +17,23 @@ h1 { font-size: 14pt; color: %3; margin-top: 0; }
 h2 { font-size: 11pt; color: %4; margin: 16px 0 4px 0; }
 kbd { background: %5; color: %3; padding: 1px 5px; border-radius: 3px;
       font-family: "Consolas", monospace; font-size: 9pt; }
-code { font-family: "Consolas", monospace; font-size: 9pt; color: #34C759; }
-.param { color: #FF9500; font-weight: 600; }
+code { font-family: "Consolas", monospace; font-size: 9pt; color: %6; }
+.param { color: %7; font-weight: 600; }
 ul { margin: 2px 0 2px 16px; padding: 0; }
 li { margin: 2px 0; }
 table { border-collapse: collapse; font-size: 9pt; }
 td, th { padding: 2px 8px; text-align: left; }
 th { color: %4; font-weight: 600; }
-a { color: #007AFF; }
+a { color: %8; }
 )")
     .arg(token::textPrimary().name())       // %1  body color
     .arg(token::bgMain().name())            // %2  background
     .arg(token::textPrimary().name())       // %3  h1, kbd color
     .arg(token::textSecondary().name())     // %4  h2, th color
-    .arg(token::bgInput().name());          // %5  kbd background
+    .arg(token::bgInput().name())           // %5  kbd background
+    .arg(token::statusOk().name())          // %6  code
+    .arg(token::statusWarn().name())        // %7  .param
+    .arg(token::accentBlue().name());       // %8  links
 }
 
 static const char* kFullHtml = R"(
@@ -56,7 +59,7 @@ static const char* kFullHtml = R"(
 <h2>界面布局（调试视图）</h2>
 <table>
 <tr><th>区域</th><th>内容</th></tr>
-<tr><td>顶部系统栏</td><td>LIVE / IDLE &bull; FPS &bull; CAM &bull; 延迟 &bull; TX &bull; 串口三态（绿=已连 / 黄=重连 / 红=失败原因）&bull; 开始 / 停止 &bull; 模式切换（显示当前模式）</td></tr>
+<tr><td>顶部系统栏</td><td>LIVE / IDLE &bull; FPS（检测帧率）&bull; CAM（源 &bull; 实际分辨率 &bull; 协商到的采集后端 &bull; 实测采集帧率）&bull; LAT（检测单帧周期；显示侧吃紧时附 <b>UI n ms</b> = GUI 线程每帧刷新耗时，用于分辨瓶颈在采集侧还是显示侧）&bull; TX &bull; 串口三态（绿=已连 / 黄=重连 / 红=失败原因）&bull; 开始 / 停止 &bull; 模式切换（显示当前模式）</td></tr>
 <tr><td>左侧栏</td><td>标定 / 参数 / 串口（三页切换）</td></tr>
 <tr><td>主区</td><td>当前工具页：标定向导 / 参数编辑 / 串口监视</td></tr>
 <tr><td>底部小窗条</td><td>实时标注视频 + 3D 姿态（常驻，检测运行时更新）</td></tr>
@@ -75,6 +78,11 @@ static const char* kFullHtml = R"(
       位置→姿态→横向加速度→位置 是双积分器，纯 P 会等幅振荡。方向反须 <b>Kp 与 Kd 同时翻负号</b>。
       「启用 PID 下行」勾选后开始发帧；视觉丢失时目标角按回中速率滑回 0，而非冻结。
       PID 走主「应用」，运行中亦可热更。</li>
+  <li><b>定点量测下行（MSG_POSE_FEEDBACK）</b>：与 PID <b>相互独立</b>的另一个开关。勾选后 PC 当<b>传感器</b>——
+      把板心在机体坐标系的位置与真航向当<b>量测</b>下发，由飞控自己的估计器消费（补 IMU/GPS 的长期漂移），
+      而不是让 PC 当控制器。外推帧照发但 valid=0；视觉丢失时以最后一帧可信数值重发、时间戳<b>不刷新</b>，
+      飞控据此区分「链路活着但视觉瞎了」与「链路断了」。两个开关各自管自己的帧，可同时开。
+      与 PID 一起走主「应用」，运行中可热更。</li>
   <li><b>调试「串口」页</b>与<b>飞行「数据显示」右侧</b>串口面板（跟随检测）：
       实时显示检测链路发出的目标姿态帧（MSG_GUIDANCE_TARGET，TX hex）与收到的数据（RX）；状态行随系统栏变色，
       失败时提示原因并在自动重试时显示重试次数。面板只做跟随显示，连接参数取自检测设置。</li>
@@ -93,6 +101,7 @@ static const char* kFullHtml = R"(
 <tr><td>Ctrl+R</td><td>开始检测</td></tr>
 <tr><td>Ctrl+.</td><td>停止检测</td></tr>
 <tr><td>Ctrl+1</td><td>飞行 / 调试视图切换</td></tr>
+<tr><td>空格</td><td>标定向导页：捕获当前棋盘格图像（仅在该页处于激活且未运行检测时生效）。参数框里按回车提交后焦点会自动交出，空格不会再被输入框吃掉。</td></tr>
 </table>
 
 )";

@@ -32,7 +32,6 @@ public:
 
     // ── Read-back after Apply ──────────────────────────────────────────
     FilterConfig filterConfig() const { return workFilter_; }
-    const PidConfig& pidConfig() const { return workFilter_.pid; }
     double  quadDecimate() const { return workDecimate_; }
     int     nThreads()     const { return workThreads_;  }
     int     refineEdges()  const { return workEdges_;    }
@@ -41,7 +40,6 @@ public:
     void setValues(const FilterConfig& filter, double decimate,
                    int threads, int edges);
     void setDetecting(bool detecting);
-    bool detecting() const { return detecting_; }
 
 signals:
     void applied();                 // Apply button clicked (work copy updated)

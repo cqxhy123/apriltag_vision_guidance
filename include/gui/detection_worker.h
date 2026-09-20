@@ -76,7 +76,6 @@ struct DetectionStatus
     int tagTotal = 0;
     double tagMaxRpe = 0.0;
     int    confidence = 0;  // 0–100
-    bool serialConnected = false;
     std::string serialPort;
     int txHz = 0;
 

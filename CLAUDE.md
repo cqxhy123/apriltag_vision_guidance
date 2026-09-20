@@ -95,6 +95,10 @@ only; buttons are neutral). QSS is `assets/style_dark.qss` (single resource in
 `assets/apriltag_gui.qrc`), compiled into resources, so a QSS change requires a
 **rebuild**. `MainWindow::themeChanged` is emitted so non-QSS coloring (3D
 scene, GL clear colour) re-applies tokens. No light theme, no runtime theme toggle.
+状态分级靠 `applyStatusTier(label, base, tier)` 把 objectName 改成 `base`+`tier`，
+所以 QSS 必须**同时**定义 `#base`（tier 为空时用）与 `#baseOk/Warn/Error` ——
+只定义带 tier 的那几个的话，正常运行时（tier 为空）该标签会静默退化成通用
+`QLabel` 样式（`#sysMetric` 曾漏掉，LAT 数字与 FPS/CAM 样式不一致）。
 
 ## Windows deployment (cmake/WindowsDeploy.cmake)
 

@@ -3,13 +3,10 @@
 #include <vector>
 #include <cstdint>
 
+// 逐标签快照：唯一的消费方是 3D 场景的 drawTagMarkers（判断「这块板本帧被看到
+// 了吗」）。故只带 id —— 面积/距离/RPE/欧拉角等曾在这里每帧白拷一份，无人读。
 struct TagSnapshot {
-    int    id = 0;
-    double area_px = 0.0;
-    double distance_m = 0.0;
-    double rpe = 0.0;
-    double x_m = 0.0, y_m = 0.0, z_m = 0.0;
-    double roll_deg = 0.0, pitch_deg = 0.0, yaw_deg = 0.0;
+    int id = 0;
 };
 
 struct DetectionSnapshot {

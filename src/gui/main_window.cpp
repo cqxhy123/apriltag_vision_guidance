@@ -474,7 +474,7 @@ void MainWindow::setupMenus()
     QMenu* fileMenu = menuBar()->addMenu("文件(&F)");
 
     QAction* openCam = fileMenu->addAction("打开摄像头(&C)");
-    openCam->setIcon(tintedIcon("play", token::chartDistance()));
+    openCam->setIcon(tintedIcon("play", token::accentBlue()));
     connect(openCam, &QAction::triggered, this, &MainWindow::onOpenCamera);
 
     QAction* openVideo = fileMenu->addAction("打开视频(&V)");
@@ -495,7 +495,6 @@ void MainWindow::setupMenus()
         resize(1500, 880);
         QSettings s("BUAA", "AprilTagTest");
         s.remove("geometry");
-        s.remove("windowState");
     });
 
     // ── 设置菜单 ────────────────────────────────────────────────────
@@ -971,7 +970,6 @@ void MainWindow::saveSettings()
 {
     QSettings s("BUAA", "AprilTagTest");
     s.setValue("geometry", saveGeometry());
-    s.setValue("windowState", saveState());
     s.setValue("enableSerial",   enableSerial_);
     // enableCsv 不持久化 — 每次启动默认开启，会话内关闭只影响本次运行
 
@@ -1010,13 +1008,16 @@ void MainWindow::saveSettings()
     s.setValue("pidYawKi",     workFilter_.pid.yaw.ki);
     s.setValue("pidYawKd",     workFilter_.pid.yaw.kd);
     s.setValue("pidYawLim",    workFilter_.pid.yaw.out_limit_deg);
+
+    // 定点量测帧开关（MSG_POSE_FEEDBACK）：与 PID 同属"运行配置"，也必须持久化 ——
+    // 只读配置文件不存的话，重启后静默回到 filter_config.txt 的值，用户页面上的勾选被吞。
+    s.setValue("poseFeedbackEnabled", workFilter_.pose_feedback_enabled);
 }
 
 void MainWindow::loadSettings()
 {
     QSettings s("BUAA", "AprilTagTest");
     if (s.contains("geometry"))  restoreGeometry(s.value("geometry").toByteArray());
-    if (s.contains("windowState")) restoreState(s.value("windowState").toByteArray());
 
     enableSerial_   = s.value("enableSerial",   false).toBool();
     enableCsv_      = true;  // 每次启动默认开启 CSV；会话内取消勾选仅对本次生效
@@ -1057,6 +1058,10 @@ void MainWindow::loadSettings()
     workFilter_.pid.yaw.ki   = s.value("pidYawKi",   workFilter_.pid.yaw.ki).toDouble();
     workFilter_.pid.yaw.kd   = s.value("pidYawKd",   workFilter_.pid.yaw.kd).toDouble();
     workFilter_.pid.yaw.out_limit_deg = s.value("pidYawLim", workFilter_.pid.yaw.out_limit_deg).toDouble();
+
+    // 定点量测帧开关 — 缺省回落到 config/filter_config.txt 基线（同 PID）
+    workFilter_.pose_feedback_enabled = s.value("poseFeedbackEnabled",
+        workFilter_.pose_feedback_enabled).toBool();
 
     // Menu toggles must reflect the restored state (fixes stale checkmarks)
     if (serialToggleAction_) serialToggleAction_->setChecked(enableSerial_);
