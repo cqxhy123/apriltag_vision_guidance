@@ -127,7 +127,12 @@ void DetectionWorker::start(const DetectionConfig& config)
                            "点击「摄像头」按钮后，系统会自动引导标定流程。");
         return;
     }
-    if (!load_calibration(config.calibrationFile, K_, D_)) {
+    // 标定文件记录的分辨率（内参就是在这个分辨率下标定的）—— K 缩放的**基准**。
+    // 登记表 devices.txt 里的 width/height 只是可手编、导入时还可改的副本，仅在
+    // 旧格式 yml 没记录分辨率时兜底。基准取错 = scale_camera_matrix 按错误比例
+    // 缩放 K，位姿静默全错。
+    int calW = 0, calH = 0;
+    if (!load_calibration(config.calibrationFile, K_, D_, &calW, &calH)) {
         emit errorOccurred(QString("Cannot load calibration: %1")
             .arg(QString::fromStdString(config.calibrationFile)));
         return;
@@ -195,19 +200,26 @@ void DetectionWorker::start(const DetectionConfig& config)
             ? (int)videoCapture_->get(cv::CAP_PROP_FRAME_HEIGHT)
             : captureThreadA_->get_height();
         if (actualW > 0 && actualH > 0)
-            camInfo_ += " · " + std::to_string(actualW) + "×" + std::to_string(actualH);
+            camInfoBase_ += " · " + std::to_string(actualW) + "×" + std::to_string(actualH);
+        // 协商到的后端名：图传/采集卡这类 UVC 设备对后端（MSMF/DSHOW）很敏感，
+        // 出问题时先看它走的是哪条路。
+        if (!isVideoMode_ && captureThreadA_ && !captureThreadA_->backend().empty())
+            camInfoBase_ += " · " + captureThreadA_->backend();
     }
 
     // 标定内参绑定标定分辨率：若实际采集/视频分辨率与之不同，把 K 整幅缩放
     // 到实际分辨率再检测（图像整幅缩放与针孔内参缩放等价，D 无需改）。
-    if (config.camWidth > 0 && config.camHeight > 0
-        && actualW > 0 && actualH > 0
-        && (config.camWidth != actualW || config.camHeight != actualH)) {
+    // 基准 = yml 记录的分辨率（见上面 calW/calH），登记表仅兜底。
+    const int baseW = calW > 0 ? calW : config.camWidth;
+    const int baseH = calH > 0 ? calH : config.camHeight;
+    if (baseW > 0 && baseH > 0 && actualW > 0 && actualH > 0
+        && (baseW != actualW || baseH != actualH)) {
         K_ = scale_camera_matrix(K_,
-            (double)actualW / config.camWidth,
-            (double)actualH / config.camHeight);
-        camInfo_ += " · K已缩放";
+            (double)actualW / baseW,
+            (double)actualH / baseH);
+        camInfoBase_ += " · K已缩放";
     }
+    camInfo_ = camInfoBase_;
 
     // Init transmitter — only when user explicitly enables serial
     serialPort_ = config.serialPort;

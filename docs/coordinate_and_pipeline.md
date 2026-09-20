@@ -85,9 +85,11 @@ body.down    = camera.down      body.Z ← cam.Y
 2. `cv::findChessboardCorners` 找角点 → `cv::cornerSubPix` 亚像素 → `cv::calibrateCamera`
    （RATIONAL 畸变模型）求 K/D + RMS；
 3. 结果存 `calibration/<key>.yml`，**记录采样分辨率**（`image_width/image_height`，旧文件没有）。
-4. 检测端按登记分辨率打开采集（`CaptureThread`）；若实际分辨率 ≠ 标定分辨率（相机不认/视频原生不同），
-   `DetectionWorker` 把 K 按比例缩放到实际分辨率（`scale_camera_matrix`，帧整幅缩放下内参等价缩放），
-   保证 EPnP 用的内参总是有效。EPnP 读取使用 K/D（见 2 管线表格）。
+4. 检测端按登记分辨率打开采集（`CaptureThread`）；K 缩放的**基准是标定文件自己记录的分辨率**
+   （`image_width/image_height`，也就是内参被标出来的那个分辨率；旧格式 yml 没记录时才用登记表的
+   工作分辨率兜底）。实际采集/视频分辨率 ≠ 基准时，`DetectionWorker` 把 K 按比例缩放
+   （`scale_camera_matrix`，帧整幅缩放下内参等价缩放），保证 EPnP 用的内参总是有效。
+   EPnP 读取使用 K/D（见 2 管线表格）。
 5. `calib_names.txt` 已废弃删除；对应关系由 `devices.txt` 统一承载。
 
 ## 4. 制导 PID（接在管线末端，非图像算法）

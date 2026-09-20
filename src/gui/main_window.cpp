@@ -686,7 +686,8 @@ bool MainWindow::startDetection(const DetectionConfig& config)
     DetectionConfig cfg = config;
     cfg.tagConfigs = cfgs;
     cfg.filterConfig = workFilter_;         // current working params
-    cfg.csvOutputPath = resolvePath("output/csv");
+    // CSV 属运行期数据：只认 exe 旁（不随 CWD 漂移），否则日志会分裂到多个目录。
+    cfg.csvOutputPath = resolveRuntimePath("output/csv");
     cfg.serialPort  = serialPort_.toStdString();
     cfg.serialBaud  = serialBaud_;
     cfg.enableSerial = enableSerial_;

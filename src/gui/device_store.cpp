@@ -13,7 +13,8 @@ namespace device_store {
 
 std::string calDir()
 {
-    std::string dir = resolvePath("calibration");
+    // 运行期数据：只认 exe 旁（不回退 CWD），否则标定文件会分裂到源目录/ build 根。
+    std::string dir = resolveRuntimePath("calibration");
     std::error_code ec;
     fs::create_directories(dir, ec);
     return dir;

@@ -23,3 +23,12 @@ std::string resolvePath(const std::string& relative)
     // 3. Return the exe-relative path anyway (caller can create it)
     return resolved.string();
 }
+
+std::string resolveRuntimePath(const std::string& relative)
+{
+    namespace fs = std::filesystem;
+
+    // 运行期数据只认 exe 旁：不做 CWD 回退（理由见头文件）。目录不存在也照返回，
+    // 由调用方 create_directories —— 这里绝不探测、绝不"借用"别处的同名目录。
+    return (fs::path(QCoreApplication::applicationDirPath().toStdString()) / relative).string();
+}

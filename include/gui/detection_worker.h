@@ -39,8 +39,9 @@ struct DetectionConfig
     std::string videoPath;
     std::string calibrationFile;
 
-    // 标定文件记录的工作分辨率（0 = 不强制）。相机模式把它设给采集端；
-    // 若实际采集/视频分辨率与之不同，worker 会把 K 按比例缩放到实际分辨率。
+    // 设备登记表里的工作分辨率（0 = 不强制）。相机模式把它设给采集端。
+    // 注意：K 缩放的**基准**是标定文件自己记录的分辨率（image_width/height），
+    // 本字段只在旧格式标定文件没有记录时兜底 —— 见 worker start() 里的 baseW/baseH。
     int camWidth = 0;
     int camHeight = 0;
 

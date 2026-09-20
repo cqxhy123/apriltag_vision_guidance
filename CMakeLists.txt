@@ -103,9 +103,14 @@ target_compile_options(apriltag_vision_guidance PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/utf-8>
 )
 
-# ─── Post-build: deploy Qt DLLs + copy runtime config/calibration ────────
+# ─── Post-build: deploy Qt DLLs + copy runtime config ──────────────────
+# 只拷 config：仓库里的 config/ 是随代码演进的资源。calibration/ 是**本机运行期
+# 数据**（标定内参与设备登记表都跟这台机器的摄像头绑定），由 device_store::calDir()
+# 按需 create_directories 自建 —— 绝不从源目录往运行目录拷。否则源目录那份旧快照
+# 会在每次构建时无条件覆盖运行目录（把已删除的标定文件"复活"、还可能盖掉刚标定
+# 的结果）。安装规则同样排除这些机器相关文件，见下方 install 段。
 deploy_qt_runtime(apriltag_vision_guidance)
-copy_runtime_data(apriltag_vision_guidance config calibration)
+copy_runtime_data(apriltag_vision_guidance config)
 
 # ─── Tests ──────────────────────────────────────────────────────────────
 include(CTest)            # defines BUILD_TESTING (default ON); off with -DBUILD_TESTING=OFF
