@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+class QShortcut;
+
 // ─── Chessboard calibration wizard (embeddable page / modal body) ──────
 // Body shared by the 调试「标定」页 and the modal CalibrationDialog.
 // The calibration target is a 登记设备（device key）: result is written to
@@ -21,6 +23,8 @@
 // Camera probing + preview start lazily on setActive(true). Completion is
 // reported through calibrationSaved(path); the dialog wrapper turns that into
 // an Accept action and owns its bottom button row.
+// 空格 = 捕获：页面级快捷键（active 时启用），不依赖焦点落在捕获按钮上 ——
+// 见 releaseEditorFocus() 说明为何还必须收回参数框焦点。
 
 class CalibrationWizardWidget : public QWidget
 {
@@ -34,9 +38,6 @@ public:
     void setActive(bool active);
     // 检测运行中占用同一摄像头时页面仍可见：显示明确的暂停原因（替代"启动中"假象）。
     void setOccupiedByDetection(bool occupied);
-    bool isCalibrated() const { return calibrated_; }
-    QString lastCalibrationPath() const { return savedPath_; }
-    QString targetDeviceKey() const;
     // 清空本批采集（等价"重新采集"），供宿主"再标一次"按钮调用。
     void resetCollection();
 
@@ -64,6 +65,7 @@ private:
     void drawOverlay(cv::Mat& frame, const std::vector<cv::Point2f>& corners, bool found);
     QImage matToQImage(const cv::Mat& mat);
     void applyDeviceCamera();         // 按目标设备刷新相机索引/预览分辨率
+    void releaseEditorFocus();        // 参数框编辑结束后交出焦点（见实现处注释）
 
     // ── Lifecycle ──
     bool active_ = false;
@@ -72,7 +74,6 @@ private:
 
     // ── Device (calibration target) ──
     QComboBox* deviceCombo_ = nullptr;    // 现有登记设备；选新建设备请先走「摄像头」入口
-    std::vector<std::string> deviceKeys_; // itemData(非空) = key
     QString targetKey_;
 
     // ── Camera ──
@@ -105,6 +106,7 @@ private:
     QPushButton* computeBtn_ = nullptr;
     QPushButton* retryBtn_ = nullptr;
     QPushButton* cameraRetryBtn_ = nullptr;   // 摄像头打开失败后手动重试
+    QShortcut* captureShortcut_ = nullptr;    // Space → 捕获（不依赖按钮焦点）
     QProgressBar* progressBar_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QLabel* hintLabel_ = nullptr;

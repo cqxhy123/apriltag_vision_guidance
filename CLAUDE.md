@@ -56,7 +56,9 @@ Key layers:
   reused as the data-page left column), `monitor_page` (flight monitor host),
   `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`/`settings_dialog`
   (嵌入式参数页 + 模态对话框薄壳，entry: 调试 rail「参数」页 / 飞行 rail「参数」弹窗),
-  `calibration_wizard_widget`/`calibration_dialog` (嵌入式标定页 + 模态薄壳; 标定目标 = 登记设备 key),
+  `calibration_wizard_widget`/`calibration_dialog` (嵌入式标定页 + 模态薄壳; 标定目标 = 登记设备 key;
+  空格=捕获走页面级 `QShortcut`（仅本页 active 时启用），参数框 `editingFinished` 回收内嵌 QLineEdit 焦点
+  —— 否则可打印键被 QLineEdit 的 ShortcutOverride 拦下，快捷键永不触发),
   设备选择/管理 = `device_picker_dialog` + `device_store` (登记表 `calibration/devices.txt`;
   取代旧 `camera_selector_dialog`/`video_selector_dialog` 与 `config/calib_names.txt`),
   `serial_panel` (串口面板 — 调试「串口」页 & 飞行「数据显示」右侧; 仅跟随检测

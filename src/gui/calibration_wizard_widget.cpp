@@ -1,20 +1,17 @@
 #include "calibration_wizard_widget.h"
 #include "calibration.h"
 #include "device_store.h"
-#include "platform_utils.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QMessageBox>
-#include <QPainter>
 #include <QPixmap>
 #include <QComboBox>
-#include <filesystem>
-#include <iostream>
-
-namespace fs = std::filesystem;
+#include <QLineEdit>
+#include <QAbstractSpinBox>
+#include <QShortcut>
 
 CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidget* parent)
     : QWidget(parent), initialDeviceKey_(deviceKey)
@@ -112,6 +109,23 @@ CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidg
     retryBtn_->setVisible(false);
     connect(retryBtn_, &QPushButton::clicked, this, &CalibrationWizardWidget::onRetry);
 
+    // 空格 = 捕获。页面级快捷键（仅本页 active 时启用）：此前空格只在「捕获
+    // 按钮恰好持有焦点」时管用（QPushButton 自己吃空格），一旦在参数框里编辑过、
+    // 焦点留在框内，空格就被文本框吃掉，看上去像"只作用于那个框"。
+    captureShortcut_ = new QShortcut(QKeySequence(Qt::Key_Space), this);
+    captureShortcut_->setContext(Qt::WindowShortcut);
+    captureShortcut_->setEnabled(false);
+    connect(captureShortcut_, &QShortcut::activated,
+            this, &CalibrationWizardWidget::onCapture);
+
+    // 参数框编辑结束即交出焦点：框内嵌的 QLineEdit 会把可打印键（含空格）当
+    // 文本吃掉 —— QLineEdit 对可打印键以 ShortcutOverride 拦下快捷键，所以
+    // 只加 QShortcut 不够，必须同时把焦点从框里收回，空格才轮得到快捷键。
+    QAbstractSpinBox* spinBoxes[] = {colsSpin_, rowsSpin_, sizeSpin_, countSpin_};
+    for (QAbstractSpinBox* sp : spinBoxes)
+        connect(sp, &QAbstractSpinBox::editingFinished,
+                this, &CalibrationWizardWidget::releaseEditorFocus);
+
     cameraRetryBtn_ = new QPushButton("重试摄像头");
     cameraRetryBtn_->setVisible(false);
     connect(cameraRetryBtn_, &QPushButton::clicked,
@@ -145,6 +159,7 @@ void CalibrationWizardWidget::setActive(bool active)
 {
     if (active == active_) return;
     active_ = active;
+    if (captureShortcut_) captureShortcut_->setEnabled(active);
     if (active) {
         populateDevices();                 // 登记表可能已变化：每次激活都重刷
         // 选定目标：外部指定 > 当前选择 > 上次使用
@@ -174,11 +189,27 @@ void CalibrationWizardWidget::setActive(bool active)
 
 // ─── Device (target) management ────────────────────────────────────────
 
+// 参数框交出焦点。editingFinished 的两种来路都走这里：回车提交（此时焦点还在框里，
+// 需要主动收）与点到别处（焦点已走，hasFocus 为假，不动手）。收回焦点后窗口不再
+// 有焦点控件，空格不再被 QLineEdit 当作文本拦下，页面级快捷键才生效。
+void CalibrationWizardWidget::releaseEditorFocus()
+{
+    // 内嵌 QLineEdit 只能经 findChild 取（QAbstractSpinBox::lineEdit() 是 protected，
+    // QSpinBox/QDoubleSpinBox 并未把它公开）。
+    QWidget* spinBoxes[] = {colsSpin_, rowsSpin_, sizeSpin_, countSpin_};
+    for (QWidget* w : spinBoxes) {
+        QLineEdit* le = w->findChild<QLineEdit*>();
+        if (le && le->hasFocus()) {
+            le->clearFocus();
+            return;
+        }
+    }
+}
+
 void CalibrationWizardWidget::populateDevices()
 {
     deviceCombo_->blockSignals(true);
     deviceCombo_->clear();
-    deviceKeys_.clear();
 
     auto devs = device_store::load();
     if (devs.empty()) {
@@ -191,13 +222,10 @@ void CalibrationWizardWidget::populateDevices()
         QString res = (d.width > 0 && d.height > 0)
             ? QString("%1×%2").arg(d.width).arg(d.height) : "原生";
         QString cam = d.camera >= 0 ? QString("索引%1").arg(d.camera) : "未绑定";
-        deviceKeys_.push_back(d.key);
         deviceCombo_->addItem(disp + "  ·  " + cam + "  ·  " + res, QString::fromStdString(d.key));
     }
     deviceCombo_->blockSignals(false);
 }
-
-QString CalibrationWizardWidget::targetDeviceKey() const { return targetKey_; }
 
 void CalibrationWizardWidget::onDeviceChanged(int index)
 {
