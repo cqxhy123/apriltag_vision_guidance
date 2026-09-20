@@ -5,6 +5,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
+#include <string>
 
 struct CaptureThread {
     cv::VideoCapture cap;
@@ -32,8 +33,17 @@ struct CaptureThread {
     int  get_width()  const { return width_; }
     int  get_height() const { return height_; }
 
+    // 采集线程实测的相机/图传实际出帧率（每秒统计一次；尚未满 1s 时为 0）。
+    // 与检测帧率对照可分辨「相机就慢」与「处理不过来」。
+    double measured_fps() const { return fps_measured_.load(); }
+    // 真正协商成功的后端名（MSMF / DSHOW / …）。图传这类 UVC 设备对后端敏感，
+    // 出问题时要先知道走的是哪条路。
+    std::string backend() const { return backend_; }
+
 private:
     void cacheProps();
     bool opened_ = false;
     int  width_ = 0, height_ = 0;
+    std::atomic<double> fps_measured_{0.0};
+    std::string backend_;
 };

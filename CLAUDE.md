@@ -70,7 +70,7 @@ Key layers:
 **Threading model:** `DetectionWorker` is a `QObject` moved to a `QThread`; cross-thread signals carry `DetectionSnapshot`/`TagSnapshot`/`DetectionConfig`/`FilterConfig`/`DetectionStatus` (registered in `src/gui/main_qt.cpp`). `FixedRateTransmitter` runs its own `std::thread`; `CaptureThread` wraps `cv::VideoCapture` in its own thread. Serial-monitor
 data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
 (hex) and raw RX bytes; `DetectionWorker` polls it each frame and emits
-`serialTraffic`, consumed by the debug `SerialPanel` (follow mode). `frameReady` 带**背压**：worker 用一次性在途标志（`frameInFlight_`）保证同一时刻最多一帧在 GUI 队列里，`MainWindow::onFrameReady` 回调 `frameAcknowledged()` 解除 —— 绘制慢时自动丢显示帧而非无限积压，不影响检测/融合/制导/CSV。
+`serialTraffic`, consumed by the debug `SerialPanel` (follow mode). `frameReady` 走**两道闸门**：a) 一次性在途标志（`frameInFlight_`）保证同一时刻最多一帧在 GUI 队列里，`MainWindow::onFrameReady` 回调 `frameAcknowledged()` 解除；b) 时间闸门 `kDisplayMinIntervalMs`（40ms ≈ 25fps）。发送前还把显示副本 `cv::resize` 到 ≤640 宽（`kDisplayMaxWidth`，INTER_AREA）—— 检测/融合/制导/CSV 仍吃全分辨率，只有预览是缩过的。两者都只影响显示帧，不积压队列、不拖慢检测。
 
 **Coordinate frames** (`include/core/coordinate.h`): platform/wall, camera/OpenCV, and body FRD/STM32. `camera_to_body_frd()` permutes a camera vector `(X,Y,Z)=(right,down,forward)` to body `(forward,right,down)` via `(Z,X,Y)`. The camera is assumed forward-facing and upright.
 

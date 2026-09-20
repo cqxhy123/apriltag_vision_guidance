@@ -4,6 +4,7 @@
 #include <QDateTime>
 
 #include <iostream>
+#include <cstdio>
 #include <filesystem>
 
 #include "calibration.h"
@@ -13,8 +14,35 @@ namespace fs = std::filesystem;
 
 using namespace cv;
 
-// ─── Helper: serial failure reason (SerialLink codes → 中文) ─────────
+// ─── Helper: 显示帧（与检测帧解耦：限流 + 预缩放）─────────────────────
 
+// 显示侧限流 ~25fps。预览窗口最大也才 300×180（飞行 PiP）到 320×176（调试 PIP），
+// 把 30–60fps 的检测帧全量推给 GUI，只会让 GUI 线程忙于「拷 QImage → 平滑缩放 →
+// 与 GL 表面合成」，成本随帧率线性涨 —— 表现是画面还行但按钮/菜单/切页变钝。
+static constexpr int kDisplayMinIntervalMs = 40;
+
+// 预缩放上限。GUI 侧 QImage::scaled 的代价随**源**尺寸走：1080p 缩到 320 宽每帧要
+// 十几毫秒，先在 worker 侧缩到 ≤640 宽（INTER_AREA，缩小时质量最好），GUI 端就只剩
+// 一两毫秒。只影响显示副本 —— 检测/融合/制导/CSV 仍吃全分辨率帧。
+static constexpr int kDisplayMaxWidth = 640;
+
+static cv::Mat downscaleForDisplay(const cv::Mat& src)
+{
+    if (src.cols <= kDisplayMaxWidth) return src;   // 已是小图：cv::Mat 计数直接引用
+    cv::Mat small;
+    const double s = (double)kDisplayMaxWidth / (double)src.cols;
+    cv::resize(src, small, cv::Size(), s, s, cv::INTER_AREA);
+    return small;
+}
+
+static std::string fpsText(double v)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+    return buf;
+}
+
+// ─── Helper: serial failure reason (SerialLink codes → 中文) ─────────
 static std::string serialReasonZh(const std::string& code)
 {
     if (code == "no_com")        return "未找到可用串口";
@@ -133,6 +161,7 @@ void DetectionWorker::start(const DetectionConfig& config)
     lastTarget_ = AttitudeTarget{};   // 重置保持目标
     lastPose_ = PoseFeedback{};       // 重置定点量测帧
     lastFrameMs_ = 0;
+    lastDisplayMs_ = -(int64_t)kDisplayMinIntervalMs;   // 首帧立即显示，不等限流窗口
     guidanceEngaged_ = false;         // 首次锁定前不发目标帧
     poseEngaged_ = false;             // 首次锁定前不发量测帧
 
@@ -155,8 +184,8 @@ void DetectionWorker::start(const DetectionConfig& config)
         }
     }
 
-    // 采集源显示信息（含实际分辨率，供系统栏 CAM / 判断瓶颈）
-    camInfo_ = isVideoMode_ ? std::string("VIDEO") : ("CAM " + std::to_string(config.cameraIndexA));
+    // 采集源显示信息（含实际分辨率与后端名，供系统栏 CAM / 判断瓶颈）
+    camInfoBase_ = isVideoMode_ ? std::string("VIDEO") : ("CAM " + std::to_string(config.cameraIndexA));
     int actualW = 0, actualH = 0;
     {
         actualW = isVideoMode_
@@ -334,6 +363,12 @@ void DetectionWorker::processNextFrame()
         currentFps_ = frameCount_ / elapsed;
         frameCount_ = 0;
         lastFpsTime_ = now;
+        // 采集侧实测出帧率（相机/图传自己给到的速率）。检测帧率 ≤ min(采集, 处理
+        // 能力)：两者接近说明瓶颈在检测/显示，采集明显更低说明相机那边就只给到
+        // 这么多（带宽、后端协商、供电）。
+        if (!isVideoMode_ && captureThreadA_)
+            camInfo_ = camInfoBase_ + " · 采集 "
+                     + fpsText(captureThreadA_->measured_fps()) + "fps";
     }
 
     // 2. Detection
@@ -548,16 +583,23 @@ void DetectionWorker::processNextFrame()
     // 5. Free detection results
     apriltag_detections_destroy(dets);
 
-    // 6. Emit frame to GUI
+    // 6. Emit frame to GUI（限流 + 预缩放的显示副本，见文件开头 Helper 说明）
     //    跨线程信号默认排队且无上限：绘制慢时（大分辨率 / 大 3D 窗口 / 机器忙）
     //    队列会持续积压 —— 内存涨、画面延迟越跑越大，而系统栏 FPS 照常（它量的是
-    //    检测线程，不是显示侧）。故用一次性在途标志做背压：上一帧还没被显示侧消费
-    //    就丢掉本帧，只保留最新的。丢的只是显示帧，不影响检测/融合/制导/CSV。
-    //    标志由 MainWindow::onFrameReady 回调 frameAcknowledged() 解除 —— 该槽跑在
+    //    检测线程，不是显示侧）。故设两重闸门：a) 一次性在途标志（背压），上一帧
+    //    还没被显示侧消费就丢掉本帧；b) 时间闸门，距上次显示不足 kDisplayMinIntervalMs
+    //    也不发。丢的只是显示帧，不影响检测/融合/制导/CSV。
+    //    在途标志由 MainWindow::onFrameReady 回调 frameAcknowledged() 解除 —— 该槽跑在
     //    GUI 事件循环上，paintEvent 阻塞时循环不转，标志保持开着，正好反映显示侧负载。
     bool expected = false;
-    if (frameInFlight_.compare_exchange_strong(expected, true))
-        emit frameReady(matToQImage(frameA_));
+    if (frameInFlight_.compare_exchange_strong(expected, true)) {
+        if (nowMs - lastDisplayMs_ >= kDisplayMinIntervalMs) {
+            lastDisplayMs_ = nowMs;
+            emit frameReady(matToQImage(downscaleForDisplay(frameA_)));
+        } else {
+            frameInFlight_.store(false);   // 未到显示节拍：立即解除在途，下轮再看
+        }
+    }
 
     // 7. Update status
     DetectionStatus s;

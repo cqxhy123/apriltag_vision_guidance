@@ -12,12 +12,11 @@
 #include <QFile>
 #include <QPushButton>
 #include <QStyle>
-#include <QFile>
 #include <QPixmap>
 #include <QPainter>
 #include <QPolygon>
 #include <QIcon>
-#include <filesystem>
+#include <chrono>
 #include <QStackedWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -35,6 +34,19 @@
 
 // ─── Icon helper — flat linear glyphs drawn on a pixmap (no system media icons) ──
 namespace {
+// GUI 每帧耗时计量：per-frame 槽各自把自己在 GUI 线程上花掉的毫秒累加给
+// MainWindow::guiCostAccMs_（由 onStatusChanged 结算成滑动平均，见其注释）。
+struct ScopedGuiCost {
+    double* acc;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    explicit ScopedGuiCost(double* a) : acc(a) {}
+    ~ScopedGuiCost()
+    {
+        *acc += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+    }
+};
+
 QIcon tintedIcon(const QString& shape, const QColor& color)
 {
     // Device-pixel-ratio aware so glyphs stay crisp on high-DPI displays.
@@ -364,8 +376,10 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     };
 
     addMetric("FPS", sysFpsValue_, "sysMetricAccent", "每秒处理的帧数（越高越流畅）");
-    addMetric("CAM", sysCamValue_, "sysMetricValue", "摄像头源与画面尺寸");
-    addMetric("LAT", sysLatencyValue_, "sysMetricValue", "单帧处理延迟（约 1000/FPS）");
+    addMetric("CAM", sysCamValue_, "sysMetricValue",
+              "采集源 · 实际分辨率 · 协商后端 · 实测采集帧率（与 FPS 对照可分辨瓶颈在采集侧还是检测/显示侧）");
+    addMetric("LAT", sysLatencyValue_, "sysMetricValue",
+              "检测单帧周期（≈1000/检测FPS）；吃紧时附「· UI n ms」= GUI 线程每帧刷新耗时");
 
     // Serial link metrics — moved out of the status bar to declutter it
     sysTxLabel_ = new QLabel("TX --");
@@ -702,6 +716,8 @@ bool MainWindow::startDetection(const DetectionConfig& config)
 
 void MainWindow::onDetectionData(const DetectionSnapshot& snapshot)
 {
+    ScopedGuiCost _guiCost(&guiCostAccMs_);
+
     if (pose3D_)       pose3D_->updatePose(snapshot);   // debug PIP 3D
     if (flightPose3D_) flightPose3D_->updatePose(snapshot);  // 飞行监控 3D
     if (flightView_)
@@ -710,6 +726,8 @@ void MainWindow::onDetectionData(const DetectionSnapshot& snapshot)
 
 void MainWindow::onFrameReady(const QImage& frame)
 {
+    ScopedGuiCost _guiCost(&guiCostAccMs_);
+
     // Live feed is always routed to both live views (debug bottom PIP camera
     // and the flight monitor PiP); hidden widgets just don't repaint.
     if (videoWidgetA_) videoWidgetA_->displayFrame(frame);
@@ -722,6 +740,8 @@ void MainWindow::onFrameReady(const QImage& frame)
 
 void MainWindow::onStatusChanged(const DetectionStatus& status)
 {
+    ScopedGuiCost _guiCost(&guiCostAccMs_);
+
     bool wasIdle = (lastState_ == DetectionStatus::Idle);
     bool nowIdle = (status.state == DetectionStatus::Idle);
 
@@ -729,6 +749,8 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
     if (nowIdle) {
         if (!wasIdle) {
             lastState_ = DetectionStatus::Idle;
+            guiCostAccMs_ = 0.0;      // 会话结束：GUI 耗时读数一并归零
+            guiCostEwmaMs_ = 0.0;
             updateSysBarLive(false);
             if (statusHintLabel_)
                 statusHintLabel_->setText("参数：点「应用」生效；未点应用点「开始」会回退 · 检测/串口/CSV 下次开始生效");
@@ -771,6 +793,12 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
     }
     lastState_ = status.state;
 
+    // 结算上一帧的 GUI 线程耗时（frameReady + detectionData + status 三段之和）。
+    // 放在此处是因为 statusChanged 是本帧 worker 发出的最后一个 per-frame 信号；
+    // 本槽自身那点耗时算进下一轮（差一帧，对读数无意义）。
+    guiCostEwmaMs_ = guiCostEwmaMs_ * 0.8 + guiCostAccMs_ * 0.2;
+    guiCostAccMs_ = 0.0;
+
     // 刚进入运行：若此时正停在调试·标定页，让页面改显"被检测占用"暂停原因
     if (wasIdle)
         updateCalibrationActive();
@@ -785,7 +813,12 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
 
     if (sysLatencyValue_ && status.fps > 0.5) {
         double latMs = 1000.0 / status.fps;
-        sysLatencyValue_->setText(QString("%1 ms").arg(latMs, 0, 'f', 1));
+        QString txt = QString("%1 ms").arg(latMs, 0, 'f', 1);
+        // GUI 侧每帧耗时只在真吃紧时附在后面（取整 → 文本不抖动，平时不占地方）。
+        // 两个数一起看就知道该优化哪头：UI 高 = 显示/刷新拖累界面，采集帧率低 = 相机那边慢。
+        if (guiCostEwmaMs_ >= 8.0)
+            txt += QString(" · UI %1").arg(guiCostEwmaMs_, 0, 'f', 0);
+        sysLatencyValue_->setText(txt);
         // Latency matters more than raw FPS — highlight anomalies with the
         // same three-tier pattern used for confidence / tag quality.
         QString latTier = latMs <= 50.0 ? "" : latMs <= 100.0 ? "Warn" : "Error";

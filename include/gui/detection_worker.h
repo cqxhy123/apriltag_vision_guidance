@@ -165,7 +165,11 @@ private:
     cv::Mat frameA_;
     int subIdA_ = 0;
     int frameId_ = 0;
-    std::string camInfo_;   // 采集源 + 实际分辨率（每次 start 填充）
+    // 采集源信息（每次 start 填充）：camInfoBase_ 是静态部分（源/实际分辨率/后端名），
+    // camInfo_ 在其后追加每秒刷新的采集帧率 —— 检测帧率 ≤ min(采集帧率, 处理能力)，
+    // 两者一对照就知道瓶颈在采集链路还是在检测/显示。
+    std::string camInfoBase_;
+    std::string camInfo_;
 
     // ── Timing ──
     std::chrono::steady_clock::time_point t0_;
@@ -186,6 +190,7 @@ private:
     AttitudeTarget lastTarget_;            // 最近一次下发的目标姿态角
     int64_t lastFrameMs_ = 0;              // 上一帧时间戳 (ms)。逐帧更新（不只在有效帧），
                                            // 否则重捕首帧的间隔会跨整个丢失期
+    int64_t lastDisplayMs_ = 0;            // 上一显示帧时刻 (ms)：显示侧独立限流用
     // 制导是否已经介入过：首次锁定前不发任何目标帧（保持原行为）。否则一旦打开
     // PID 而还没看到标签，回中分支会每帧下发 "valid=1, 角度=0"，等于告诉飞控
     // 「权威指令：回水平」，而实际什么都不知道。

@@ -1,5 +1,7 @@
 #include "capture_thread.h"
 
+#include <chrono>
+
 CaptureThread::CaptureThread(int idx, int req_w, int req_h) {
     opened_ = cap.open(idx);
     if (opened_ && req_w > 0 && req_h > 0) {
@@ -21,6 +23,7 @@ CaptureThread::~CaptureThread() {
 void CaptureThread::cacheProps() {
     width_  = (int)cap.get(cv::CAP_PROP_FRAME_WIDTH);
     height_ = (int)cap.get(cv::CAP_PROP_FRAME_HEIGHT);
+    backend_ = cap.getBackendName();   // 实际协商到的后端（线程启动前读，避免跨线程）
 }
 
 void CaptureThread::start() {
@@ -28,6 +31,8 @@ void CaptureThread::start() {
     cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 0.25);  // 手动曝光（DirectShow 约定 0.25=手动）
     cap.set(cv::CAP_PROP_AUTO_WB, 0);
     thr = std::thread([this] {
+        auto t0 = std::chrono::steady_clock::now();
+        int cnt = 0;
         while (running) {
             cv::Mat f;
             if (!cap.read(f)) {
@@ -41,6 +46,16 @@ void CaptureThread::start() {
                 pub_id++;
             }
             cv.notify_one();
+
+            // 每秒统计一次实际出帧率（相机/图传自己给到的速率，与检测是否跟得上无关）
+            cnt++;
+            const auto now = std::chrono::steady_clock::now();
+            const double elapsed = std::chrono::duration<double>(now - t0).count();
+            if (elapsed >= 1.0) {
+                fps_measured_.store(cnt / elapsed);
+                cnt = 0;
+                t0 = now;
+            }
         }
     });
 }
