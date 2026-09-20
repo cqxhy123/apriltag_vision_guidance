@@ -10,9 +10,8 @@
 
 /// Fixed-rate binary transmitter — sends MSG_GUIDANCE_TARGET frames (视觉制导
 /// PID 输出的目标姿态角) and, when enabled, MSG_POSE_FEEDBACK frames (定点
-/// 自稳定用的位姿量测). Also parses incoming IMU lines
-/// ("I:ax,ay,az,gx,gy,gz") into last_imu.
-/// Currently no GUI consumer reads last_imu; reserved for IMU fusion.
+/// 自稳定用的位姿量测)。上行只做**原始字节透传**（供串口面板显示），不做任何解析：
+/// 当前协议没有 PC 需要的上行消息；飞控若将来要加，先定义格式（编码/频率/单位）。
 ///
 /// 「定长节拍」是本类的轮询节奏，不是发送周期：两路载荷各自「有新数据才发」
 /// （发完立刻清标志），故实际下行率跟随检测帧率（约 20 Hz），且帧间隔不固定。
@@ -45,12 +44,6 @@ public:
     /// 每秒结算一次，一阶平滑抑制抖动；未连接时为 0。
     double measuredFrameHz() const { return frame_hz_.load(); }
 
-    struct ImuData {
-        float ax, ay, az;
-        float gx, gy, gz;
-    };
-    ImuData last_imu = {};
-
     /// Copy the most recently transmitted frame (hex) and any raw bytes
     /// received since the previous call. Thread-safe; typically polled once
     /// per detection frame from the GUI worker thread.
@@ -62,7 +55,7 @@ public:
 private:
     void loop();
     bool tryWriteFrame(const uint8_t* data, int len);
-    void readIncoming();   // receive + accumulate raw + parse IMU lines
+    void readIncoming();   // receive + accumulate raw bytes (串口面板显示用)
 
     SerialLink           sl_;
     std::thread          thr_;
@@ -89,7 +82,4 @@ private:
     std::string       last_tx_hex_;   // hex of the last successful TX burst
                                       // (guidance + pose frames written in one tick)
     std::string       rx_pending_;    // raw RX bytes since last takeTraffic()
-
-    char imu_line_[128]{};
-    int  imu_pos_ = 0;
 };

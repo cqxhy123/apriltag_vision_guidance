@@ -78,21 +78,22 @@ build_qt/Release/apriltag_vision_guidance.exe --flight    # 飞行监控
 
 两帧**各自独立**、可同时下发；PC 无「模式」概念，飞控按自己当前模式订阅。
 
-| 帧 | msg_id | 长度 | 用途 | `valid=1` 含义 |
+| 帧 | msg_id | 长度 | 用途 | `可用=1` 含义 |
 |---|---|---|---|---|
-| `MSG_GUIDANCE_TARGET` | 0x02 | 13B | 制导：PC 闭位置环，下发姿态**指令** | 本帧指令权威（丢失回中期间仍为 1，另有 `fading`） |
-| `MSG_POSE_FEEDBACK` | 0x03 | 30B | 定点：PC 当传感器，下发位姿**量测** | 本帧量测新鲜可信 |
+| `MSG_GUIDANCE_TARGET` | 0x02 | 13B | 制导：PC 闭位置环，下发姿态**指令** | 本帧指令权威，请跟随（丢失回中期间仍为 1，另有 `fading`） |
+| `MSG_POSE_FEEDBACK` | 0x03 | 30B | 定点：PC 当传感器，下发位姿**量测** | 本帧量测新鲜，可喂估计器 |
 
 ```
-0x02: AA55 · msg_id · length=7  · roll/pitch/yaw (int16 ×100 °) · flags · CRC16(2..10)
-0x03: AA55 · msg_id · length=24 · timestamp_ms · px/py/pz (float32 m, 机体 FRD) · yaw_deg (float32 °)
+0x02: AA55 · msg_id · length=7  · roll/pitch/yaw_cmd (int16 ×100 °) · flags · CRC16(2..10)
+0x03: AA55 · msg_id · length=24 · timestamp_ms · px/py/pz (float32 m, 机体 FRD) · yaw_meas (float32 °)
       · confidence / tag_count / max_rpe_x10 · flags · CRC16(2..27)
 ```
 
 - 小端；`帧长 = 4 + length + 2`；CRC-16/CCITT-FALSE（poly 0x1021 / init 0xFFFF），对表向量 `crc16("123456789") = 0x29B1`
-- ⚠ 同一个 `valid` 位在两帧里**语义相反**，处理逻辑不可复用
-- 帧间隔**不固定**（有新量测才发，约 20 fps 抖动）→ 飞控侧超时用宽松阈值（200–500 ms）
-- 外推帧照样下发但 `valid=0`；彻底丢失时重发最后一帧且 `timestamp` **不刷新**（据此区分「链路活着但视觉瞎了」与「链路断了」）
+- `flags` 位序两帧一致：bit0 = 可用 / bit1 = 含外推 / bit2 = 正在回中。「可用」是**同一个概念**（本帧内容可信），差别只在它对消费方意味着什么：0x02 指"跟随该指令"，0x03 指"可喂估计器"
+- 0x02 **无 timestamp**（指令年龄由到达时刻估计）；0x03 的 timestamp 是 PC 进程内相对毫秒，非挂钟
+- 帧间隔**不固定**（有新数据才发，约 20 fps 抖动）→ 飞控侧超时用宽松阈值（200–500 ms）
+- 外推帧照样下发但 可用=0；彻底丢失时重发最后一帧且 `timestamp` **不刷新**（据此区分「链路活着但视觉瞎了」与「链路断了」）
 - 飞控侧如何用 0x03（坐标系换算、互补滤波、对接确认清单）：见交接文档《飞控侧视觉融合接口说明》（不在本仓库）
 
 ## ⚙️ 配置

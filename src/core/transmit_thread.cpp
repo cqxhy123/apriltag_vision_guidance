@@ -2,10 +2,6 @@
 #include <iostream>
 #include <chrono>
 
-#ifdef _MSC_VER
-#pragma warning(disable : 4996)
-#endif
-
 using namespace std;
 using namespace std::chrono;
 
@@ -64,7 +60,7 @@ void FixedRateTransmitter::loop()
             hzWindowStart_ = now;
         }
 
-        readIncoming();   // always drain the RX side (IMU / replies)
+        readIncoming();   // always drain the RX side (原始字节→串口面板)
     }
 }
 
@@ -83,23 +79,6 @@ void FixedRateTransmitter::readIncoming()
         rx_pending_.append(buf, (size_t)n);
         if (rx_pending_.size() > 8192)                  // bound the snapshot
             rx_pending_.erase(0, rx_pending_.size() - 8192);
-    }
-
-    for (int i = 0; i < n; i++) {
-        char c = buf[i];
-        if (c == '\n' || c == '\r') {
-            if (imu_pos_ > 0) {
-                imu_line_[imu_pos_] = '\0';
-                imu_pos_ = 0;
-                if (imu_line_[0] == 'I' && imu_line_[1] == ':') {
-                    sscanf(imu_line_ + 2, "%f,%f,%f,%f,%f,%f",
-                           &last_imu.ax, &last_imu.ay, &last_imu.az,
-                           &last_imu.gx, &last_imu.gy, &last_imu.gz);
-                }
-            }
-        } else if (imu_pos_ < (int)sizeof(imu_line_) - 1) {
-            imu_line_[imu_pos_++] = c;
-        }
     }
 }
 

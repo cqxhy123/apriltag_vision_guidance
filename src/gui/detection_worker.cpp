@@ -468,7 +468,7 @@ void DetectionWorker::processNextFrame()
         const double vmag = cv::norm(velBody);
         if (vlim > 0.0 && vmag > vlim) velBody *= (vlim / vmag);
 
-        // 视觉制导 PID → 目标姿态角（MSG_GUIDANCE_TARGET，13B，取代原 MSG_VISION 位置帧）
+        // 视觉制导 PID → 目标姿态角（MSG_GUIDANCE_TARGET，13B）
         // 与串口是否连着无关：台架调试不开串口也要能在飞行页看到输出。
         if (filterConfig_.pid.enabled) {
             PidGuidance::Input in;
@@ -486,12 +486,12 @@ void DetectionWorker::processNextFrame()
             pidOut = pidGuidance_.update(in);
             guidanceEngaged_ = true;
             if (transmitter_ && enableSerial_) {
-                lastTarget_.roll_deg  = (float)pidOut.roll_deg;
-                lastTarget_.pitch_deg = (float)pidOut.pitch_deg;
-                lastTarget_.yaw_deg   = (float)pidOut.yaw_deg;
-                lastTarget_.valid     = pidOut.valid;
-                lastTarget_.predicted = pidOut.predicted;
-                lastTarget_.fading    = pidOut.fading;
+                lastTarget_.roll_deg      = (float)pidOut.roll_deg;
+                lastTarget_.pitch_deg     = (float)pidOut.pitch_deg;
+                lastTarget_.yaw_cmd_deg   = (float)pidOut.yaw_deg;
+                lastTarget_.usable        = pidOut.valid;
+                lastTarget_.predicted     = pidOut.predicted;
+                lastTarget_.fading        = pidOut.fading;
                 transmitter_->sendTarget(lastTarget_);
             }
         }
@@ -506,7 +506,7 @@ void DetectionWorker::processNextFrame()
             lastPose_.px = (float)dp.pos_body(0);
             lastPose_.py = (float)dp.pos_body(1);
             lastPose_.pz = (float)dp.pos_body(2);
-            lastPose_.yaw_deg = (float)dp.yaw_board_deg;
+            lastPose_.yaw_meas_deg = (float)dp.yaw_board_deg;
             // 置信度：与状态栏同一口径（标签总面积 / 参考面积）。外推帧的
             // fused.total_area 恒为 0，故置信度自然是 0 —— 语义正确。
             lastPose_.confidence = (uint8_t)std::min(100.0,
@@ -516,7 +516,7 @@ void DetectionWorker::processNextFrame()
             for (const auto& tp : poses)
                 if (tp.rpe > rpeMax) rpeMax = tp.rpe;
             lastPose_.max_rpe_x10 = (uint8_t)std::min(255.0, rpeMax * 10.0);
-            lastPose_.valid     = !fused.predicted;
+            lastPose_.usable     = !fused.predicted;
             lastPose_.predicted =  fused.predicted;
             poseEngaged_ = true;
             if (transmitter_ && enableSerial_)
@@ -562,12 +562,12 @@ void DetectionWorker::processNextFrame()
         in.valid = false;
         pidOut = pidGuidance_.update(in);
         if (transmitter_ && enableSerial_) {
-            lastTarget_.roll_deg  = (float)pidOut.roll_deg;
-            lastTarget_.pitch_deg = (float)pidOut.pitch_deg;
-            lastTarget_.yaw_deg   = (float)pidOut.yaw_deg;
-            lastTarget_.valid     = pidOut.valid;
-            lastTarget_.predicted = false;
-            lastTarget_.fading    = pidOut.fading;
+            lastTarget_.roll_deg      = (float)pidOut.roll_deg;
+            lastTarget_.pitch_deg     = (float)pidOut.pitch_deg;
+            lastTarget_.yaw_cmd_deg   = (float)pidOut.yaw_deg;
+            lastTarget_.usable        = pidOut.valid;
+            lastTarget_.predicted     = false;
+            lastTarget_.fading        = pidOut.fading;
             transmitter_->sendTarget(lastTarget_);
         }
     }
@@ -577,7 +577,7 @@ void DetectionWorker::processNextFrame()
     // 「链路活着但视觉瞎了」（收到 timestamp 不变的帧）与「链路断了」（彻底收不到），
     // 这是静默断流给不了的信息。刷新 timestamp 就等于伪造新鲜度，绝不能做。
     if (!poseUsable && filterConfig_.pose_feedback_enabled && poseEngaged_) {
-        lastPose_.valid     = false;
+        lastPose_.usable     = false;
         lastPose_.predicted = false;
         lastPose_.confidence = 0;   // 此刻没看到任何标签
         if (transmitter_ && enableSerial_)
