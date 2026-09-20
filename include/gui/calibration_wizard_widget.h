@@ -15,15 +15,17 @@
 
 class QShortcut;
 
-// ─── Chessboard calibration wizard (embeddable page / modal body) ──────
-// Body shared by the 调试「标定」页 and the modal CalibrationDialog.
+// ─── Chessboard calibration wizard (body of the modal CalibrationDialog) ──
+// 唯一的宿主是模态 CalibrationDialog，而它只在「开始 → 设备选择器 → 新建设备…
+// / 重新标定…」这条链里被打开（见 device_picker_dialog.cpp）—— 调试页没有常驻
+// 标定页，所以本向导不参与页面切换，也不会与检测长期共存。
 // The calibration target is a 登记设备（device key）: result is written to
 // calibration/<key>.yml and the registry row's camera/分辨率 are updated to
 // the actual values used. Empty deviceKey → the top combo picks the target.
 // Camera probing + preview start lazily on setActive(true). Completion is
 // reported through calibrationSaved(path); the dialog wrapper turns that into
 // an Accept action and owns its bottom button row.
-// 空格 = 捕获：页面级快捷键（active 时启用），不依赖焦点落在捕获按钮上 ——
+// 空格 = 捕获：向导级快捷键（active 时启用），不依赖焦点落在捕获按钮上 ——
 // 见 releaseEditorFocus() 说明为何还必须收回参数框焦点。
 
 class CalibrationWizardWidget : public QWidget
@@ -34,10 +36,9 @@ public:
                                      QWidget* parent = nullptr);
     ~CalibrationWizardWidget() override;
 
-    // Start/stop preview + camera ownership (page shown/hidden, detection run).
+    // 对话框显示/关闭时调用：启停预览 + 占用/释放摄像头 + 启用空格快捷键。
+    // 对话框析构会调 setActive(false)，故关掉对话框就等于把摄像头交还出去。
     void setActive(bool active);
-    // 检测运行中占用同一摄像头时页面仍可见：显示明确的暂停原因（替代"启动中"假象）。
-    void setOccupiedByDetection(bool occupied);
     // 清空本批采集（等价"重新采集"），供宿主"再标一次"按钮调用。
     void resetCollection();
 

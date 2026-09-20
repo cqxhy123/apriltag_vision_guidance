@@ -27,7 +27,7 @@ CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidg
 
     hintLabel_ = new QLabel("选择标定目标设备，将棋盘格对准摄像头。当网格变绿时点击捕获或按空格键。\n"
                             "从不同角度和距离拍摄图像，完整采集后即可开始标定。\n"
-                            "（新建/登记设备请通过「摄像头」入口的「新建设备」完成）");
+                            "（本向导只做标定；登记新设备/改绑定请回上一步「新建设备」/「导入已有标定文件」）");
     hintLabel_->setObjectName("dialogHint");
     hintLabel_->setWordWrap(true);
     mainLayout->addWidget(hintLabel_);
@@ -339,14 +339,6 @@ void CalibrationWizardWidget::startPreview()
     connect(previewTimer_, &QTimer::timeout, this, &CalibrationWizardWidget::updatePreview);
     previewTimer_->start(33); // ~30 fps
     previewRunning_ = true;
-}
-
-void CalibrationWizardWidget::setOccupiedByDetection(bool occupied)
-{
-    if (!occupied) return;
-    if (previewRunning_) return;
-    cameraRetryBtn_->setVisible(false);
-    previewLabel_->setText("检测正在占用摄像头 — 标定预览已暂停。\n停止检测后本页会自动恢复画面。");
 }
 
 void CalibrationWizardWidget::onCameraRetry()

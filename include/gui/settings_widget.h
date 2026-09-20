@@ -11,9 +11,9 @@
 #include "types.h"
 
 // ─── Filter + PID + detection parameter editor (embeddable page) ───────────
-// Body extracted from the old SettingsDialog so the same editor can run both
-// as an in-page widget (调试页「参数」) and inside the modal SettingsDialog
-// (飞行模式「参数」/ 菜单). Three-level storage:
+// 参数编辑的唯一入口：调试页 rail「参数」内嵌页（2026-09-20 起飞行 rail 的
+// 「参数」弹窗已删，模态 SettingsDialog 随之删除 —— 要改参数回调试模式）。
+// Three-level storage:
 //   Factory defaults  — config-file values, never modified
 //   Working copy      — last "Apply"-ed values, used by the detection engine
 //   UI controls        — shown here; Apply → Working; Restore → UI(defaults)

@@ -43,7 +43,6 @@ set(GUI_SOURCES
     src/gui/device_store.cpp
     src/gui/device_picker_dialog.cpp
     src/gui/pose_3d_widget.cpp
-    src/gui/settings_dialog.cpp
     src/gui/settings_widget.cpp
     src/gui/serial_panel.cpp
     src/gui/help_guide.cpp
@@ -61,7 +60,6 @@ set(GUI_HEADERS
     include/gui/device_store.h
     include/gui/device_picker_dialog.h
     include/gui/pose_3d_widget.h
-    include/gui/settings_dialog.h
     include/gui/settings_widget.h
     include/gui/serial_panel.h
     include/gui/help_guide.h

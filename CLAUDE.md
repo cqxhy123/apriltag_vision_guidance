@@ -48,16 +48,17 @@ Code is split by dependency boundary into two directories that mirror each other
 Key layers:
 - **Core:** `config` (file parsing), `calibration` (读写标定 + 分辨率元数据 + K 缩放), `device_registry` (设备登记表 parse/save, Qt-free), `tag_detector` (AprilTag → EPnP → RPE), `fusion` + `fusion_pipeline` (area-weighted multi-tag fusion, MAD outlier rejection, EWMA filter with adaptive α, velocity estimation, dropout prediction), `pid_guidance` (per-axis 位置→目标姿态角 PID), `quaternion` (quat↔Euler↔matrix), `capture_thread` (threaded `cv::VideoCapture`; 可按目标分辨率打开；`read` 阻塞等新帧), `transmit_thread` (fixed-rate serial TX), `serial_link` (Win32 serial), `csv_logger`, `visualization` (OpenCV drawing), `vision_protocol`/`coordinate` (header-only).
 - **GUI:** `main_window` (two pages in a `QStackedWidget`: Debug | Flight;
-  the Debug page is a left rail `标定/参数/串口` + tool pages + an
+  the Debug page is a left rail `参数/串口` + tool pages + an
   always-visible bottom PIP strip (live camera + 3D); the Flight page is a
   rail `实时监控/数据显示` + stack — monitor = big 3D + camera PiP overlay,
   data = FlightView cards + serial panel), `detection_worker` (owns the
   per-frame detection loop), `flight_view` (status pill + channel cards,
   reused as the data-page left column), `monitor_page` (flight monitor host),
-  `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`/`settings_dialog`
-  (嵌入式参数页 + 模态对话框薄壳，entry: 调试 rail「参数」页 / 飞行 rail「参数」弹窗),
-  `calibration_wizard_widget`/`calibration_dialog` (嵌入式标定页 + 模态薄壳; 标定目标 = 登记设备 key;
-  空格=捕获走页面级 `QShortcut`（仅本页 active 时启用），参数框 `editingFinished` 回收内嵌 QLineEdit 焦点
+  `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`
+  (调试 rail「参数」内嵌页 —— 唯一的参数入口；飞行 rail 不设参数入口，模态 `SettingsDialog` 已于 2026-09-20 删除),
+  `calibration_wizard_widget`/`calibration_dialog` (仅模态：调试页**没有**常驻标定页，
+  标定只在「开始/打开摄像头 → 设备选择器 → 新建设备…/重新标定…」链里发起；标定目标 = 登记设备 key;
+  空格=捕获走向导级 `QShortcut`（仅对话框 active 时启用），参数框 `editingFinished` 回收内嵌 QLineEdit 焦点
   —— 否则可打印键被 QLineEdit 的 ShortcutOverride 拦下，快捷键永不触发),
   设备选择/管理 = `device_picker_dialog` + `device_store` (登记表 `calibration/devices.txt`;
   取代旧 `camera_selector_dialog`/`video_selector_dialog` 与 `config/calib_names.txt`),

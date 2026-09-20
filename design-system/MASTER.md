@@ -182,20 +182,21 @@ Two mode pages behind `modeStack_`; each has its own left rail (`#rail`, 84 px,
 exclusive checkable `#railBtn` group). The system-bar mode button shows the
 **current** mode name; clicking switches (Ctrl+1, `--flight` starts in flight).
 
-- **调试模式** rail = `标定 / 参数 / 串口` (three embedded tool pages, NOT
-  dialogs). Main area shows the active tool page; an always-visible bottom PIP
+- **调试模式** rail = `参数 / 串口` (two embedded tool pages, NOT dialogs). Main area
+  shows the active tool page; an always-visible bottom PIP
   strip holds the live camera + 3D (`VideoWidget` + `Pose3DWidget`, both ~320×176).
-  Charts full page removed (Qt6::Charts dropped).
-- **飞行模式** rail = `实时监控 / 数据显示`, plus a bottom `参数` button that still
-  opens the modal `SettingsDialog` (deliberate: flight is a read-only monitor).
+  Charts full page removed (Qt6::Charts dropped). 标定没有常驻页：它只在
+  「开始 / 打开摄像头 → 设备选择器 → 新建设备…/重新标定…」里由模态
+  `CalibrationDialog` 发起（2026-09-20 起）。
+- **飞行模式** rail = `实时监控 / 数据显示`，**没有**参数入口 —— 飞行是只读监视，
+  改参数回调试模式（Ctrl+1 → rail「参数」页；运行中 PID 仍可热更）。
   - 实时监控: `MonitorPage` — large 3D + bottom-right camera PiP overlay.
   - 数据显示: left `FlightView` cards + right `SerialPanel` (跟随检测).
 - Data routing: every frame feeds BOTH live views (`videoWidgetA_` debug PIP +
   `flightCamPiP_`) and BOTH 3D views; `flightView_` cards update always.
-- 参数 editor is a reusable `SettingsWidget` (embedded page in debug, wrapped
-  by `SettingsDialog` for the flight/menu modal). 标定 likewise split into
-  `CalibrationWizardWidget` (embedded page) + `CalibrationDialog` modal wrapper;
-  its camera is lazily started only when 调试模式 + 标定 page current + detection idle.
+- 参数编辑 = `SettingsWidget`，唯一条目是调试 rail「参数」内嵌页（飞行侧那个模态
+  `SettingsDialog` 已于 2026-09-20 删除）。标定 = `CalibrationWizardWidget`，唯一宿主是
+  模态 `CalibrationDialog`（2026-09-20 起调试页无标定页；相机只在对话框打开期间被占用）。
 - Serial connect feedback is a tri-state (Ok/Warn/Error) label in the system bar
   and in each `SerialPanel` state line; the worker auto-retries a failed/dropped
   link on a 2 s timer and reports a Chinese failure reason.
@@ -220,7 +221,7 @@ exclusive checkable `#railBtn` group). The system-bar mode button shows the
 - The in-app help (帮助 → 使用说明, `src/gui/help_guide.cpp`) now documents the
   current UI: flight/debug modes, left rail, shortcuts (Ctrl+R / Ctrl+. /
   Ctrl+1), `--flight`, and the split param/serial entries.
-- Debug rail tools are now 标定 / 参数 / 串口.
+- Debug rail tools are now 参数 / 串口 (标定页于 2026-09-20 移除：标定改为设备选择器里的模态对话框).
 
 ## 14. Deltas — serial monitor panel replaces the serial dialog (2026-09-07)
 

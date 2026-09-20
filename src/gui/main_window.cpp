@@ -1,5 +1,4 @@
 #include "main_window.h"
-#include "settings_dialog.h"
 #include "serial_panel.h"
 #include "theme.h"
 #include "platform_utils.h"
@@ -25,7 +24,6 @@
 
 #include "device_picker_dialog.h"
 #include "device_store.h"
-#include "calibration_wizard_widget.h"
 #include "settings_widget.h"
 #include "monitor_page.h"
 #include "pose_3d_widget.h"
@@ -173,10 +171,9 @@ void MainWindow::setupUi()
     };
     auto* railGrp = new QButtonGroup(this);
     railGrp->setExclusive(true);
-    addRailBtn("标定", &railView_[0]);
-    addRailBtn("参数", &railView_[1]);
-    addRailBtn("串口", &railView_[2]);
-    for (int i = 0; i < 3; i++) {
+    addRailBtn("参数", &railView_[0]);
+    addRailBtn("串口", &railView_[1]);
+    for (int i = 0; i < 2; i++) {
         railGrp->addButton(railView_[i]);
         connect(railView_[i], &QPushButton::clicked, this, [this, i]() { setDebugView(i); });
     }
@@ -188,13 +185,13 @@ void MainWindow::setupUi()
     rightLay->setContentsMargins(0, 0, 0, 0);
     rightLay->setSpacing(0);
 
+    // 调试页只有两个工具页：参数 / 串口。标定不再有常驻页 —— 它只在
+    // 「开始 → 设备选择器 → 新建设备/重新标定」链里由 CalibrationDialog 发起。
     debugStack_ = new QStackedWidget(debugPage);
-    calibrationWiz_ = new CalibrationWizardWidget(QString(), debugStack_);
     settingsWiz_    = new SettingsWidget(filterDefaults_, 1.0, 2, 1, debugStack_);
     serialPanel_    = new SerialPanel(debugStack_);
-    debugStack_->addWidget(calibrationWiz_);   // index 0 — 标定
-    debugStack_->addWidget(settingsWiz_);      // index 1 — 参数
-    debugStack_->addWidget(serialPanel_);      // index 2 — 串口
+    debugStack_->addWidget(settingsWiz_);      // index 0 — 参数
+    debugStack_->addWidget(serialPanel_);      // index 1 — 串口
     rightLay->addWidget(debugStack_, 1);
 
     auto* pipStrip = new QWidget(rightCol);
@@ -246,12 +243,8 @@ void MainWindow::setupUi()
         connect(flightRail_[i], &QPushButton::clicked, this, [this, i]() { setFlightView(i); });
     }
     fRailLay->addStretch(1);
-    // 飞行模式底部保留「参数」入口 — 弹出设置对话框（非页面）
-    auto* fParamBtn = new QPushButton("参数");
-    fParamBtn->setObjectName("railBtn");
-    fParamBtn->setCursor(Qt::PointingHandCursor);
-    connect(fParamBtn, &QPushButton::clicked, this, &MainWindow::onOpenSettings);
-    fRailLay->addWidget(fParamBtn);
+    // 飞行 rail 不设「参数」入口：飞行视图是只读监视，要改参数回调试模式
+    // （Ctrl+1 → rail「参数」页；运行中 PID 照样可热更）。
 
     auto* fRight = new QWidget(flightPage);
     auto* fRightLay = new QVBoxLayout(fRight);
@@ -288,12 +281,8 @@ void MainWindow::setupUi()
     modeStack_->setCurrentIndex(0);   // default Debug view
     rootLayout->addWidget(modeStack_, 1);
 
-    // 标定页预览只在「调试页+标定页当前+未检测」时启动
-    connect(debugStack_, &QStackedWidget::currentChanged,
-            this, &MainWindow::updateCalibrationActive);
-
-    railView_[1]->setChecked(true);   // default: 参数
-    setDebugView(1);
+    railView_[0]->setChecked(true);   // default: 参数
+    setDebugView(0);
     flightRail_[0]->setChecked(true); // default: 实时监控
     setFlightView(0);
 
@@ -521,32 +510,7 @@ void MainWindow::setupMenus()
     });
 }
 
-// ─── Settings Dialog ──────────────────────────────────────────────────
-
-void MainWindow::onOpenSettings()
-{
-    bool detecting = (lastState_ != DetectionStatus::Idle);
-
-    SettingsDialog dlg(workFilter_,
-                       detectDecimate_, detectThreads_, detectEdges_,
-                       detecting, this);
-    if (dlg.exec() != QDialog::Accepted)
-        return;
-
-    // Accept = user clicked Apply
-    workFilter_      = dlg.filterConfig();
-    detectDecimate_  = dlg.quadDecimate();
-    detectThreads_   = dlg.nThreads();
-    detectEdges_     = dlg.refineEdges();
-
-    // Hot-update filter/PID params on the running worker (same as embedded page)
-    if (worker_)
-        QMetaObject::invokeMethod(worker_, "updateFilterConfig",
-            Qt::QueuedConnection, Q_ARG(FilterConfig, workFilter_));
-    refreshSettingsWidget();   // keep the embedded 参数 page in sync
-}
-
-// 调试「参数」页内嵌应用：把页面控件值写入工作参数（与对话框同一套）。
+// 调试「参数」页内嵌应用：把页面控件值写入工作参数。
 // 空闲：全量生效并推 worker；运行中：滤波/检测只读，仅 PID 可改，点「应用」
 // 把 PID 热更进 worker（检测参数仍下次开始生效）。
 void MainWindow::applySettingsValues()
@@ -697,10 +661,10 @@ bool MainWindow::startDetection(const DetectionConfig& config)
     cfg.nThreads     = detectThreads_;
     cfg.refineEdges  = detectEdges_;
 
-    // Calibration preview must release the camera before the detection worker
-    // opens it (both target the same index on Windows).
-    if (calibrationWiz_) calibrationWiz_->setActive(false);
-
+    // 标定对话框是模态的、且在设备选择器内部就已关闭（析构释放相机），
+    // 走到这里时它不可能还占着摄像头，故无需再显式让它放手。
+    // （反过来：检测正在跑时去「重新标定」会打不开摄像头 —— 标定预览会
+    //   明说“可能正被其他程序占用”并给「重试摄像头」；先按停止即可。）
     if (worker_)
         QMetaObject::invokeMethod(worker_, "stop", Qt::QueuedConnection);
     QMetaObject::invokeMethod(worker_, "start", Qt::QueuedConnection, Q_ARG(DetectionConfig, cfg));
@@ -777,9 +741,8 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
             if (serialPanel_)       serialPanel_->clearLogs();
             if (flightSerialPanel_) flightSerialPanel_->clearLogs();
 
-            // 解锁调试参数编辑；停止检测后允许标定预览重新启用
+            // 解锁调试参数编辑
             if (settingsWiz_) settingsWiz_->setDetecting(false);
-            updateCalibrationActive();
         }
         return;
     }
@@ -798,10 +761,6 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
     // 本槽自身那点耗时算进下一轮（差一帧，对读数无意义）。
     guiCostEwmaMs_ = guiCostEwmaMs_ * 0.8 + guiCostAccMs_ * 0.2;
     guiCostAccMs_ = 0.0;
-
-    // 刚进入运行：若此时正停在调试·标定页，让页面改显"被检测占用"暂停原因
-    if (wasIdle)
-        updateCalibrationActive();
 
     // ── System bar updates ──────────────────────────────────────────
     if (sysFpsValue_)
@@ -927,13 +886,11 @@ void MainWindow::setFlightMode(bool flight)
             .arg(flight ? "飞行" : "调试")
             .arg(flight ? "调试模式" : "飞行模式"));
     }
-
-    updateCalibrationActive();   // debug 标定页只有回到调试模式才启停预览
 }
 
 void MainWindow::setDebugView(int index)
 {
-    if (index < 0 || index > 2 || !debugStack_)
+    if (index < 0 || index > 1 || !debugStack_)
         return;
     debugStack_->setCurrentIndex(index);
     if (railView_[index])
@@ -947,18 +904,6 @@ void MainWindow::setFlightView(int index)
     flightStack_->setCurrentIndex(index);
     if (flightRail_[index])
         flightRail_[index]->setChecked(true);
-}
-
-// 标定页预览只在「调试模式 + 标定页当前 + 检测未运行」时打开相机。
-// 检测运行中若停留在标定页，由 widget 显示明确的"被检测占用"暂停原因。
-void MainWindow::updateCalibrationActive()
-{
-    if (!calibrationWiz_) return;
-    const bool calibShown = !flightMode_
-        && debugStack_ && debugStack_->currentIndex() == 0;
-    const bool running = lastState_ != DetectionStatus::Idle;
-    calibrationWiz_->setActive(calibShown && !running);
-    calibrationWiz_->setOccupiedByDetection(calibShown && running);
 }
 
 void MainWindow::onDetectionError(const QString& msg)

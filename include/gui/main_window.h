@@ -22,17 +22,18 @@ class VideoWidget;
 class FlightView;
 class SerialPanel;
 class MonitorPage;
-class CalibrationWizardWidget;
 class SettingsWidget;
 
 // ── Main window ─────────────────────────────────────────────────────────
 // Two pages behind a top QStackedWidget (modeStack_):
-//   index 0 = Debug view  — left rail [标定|参数|串口] + tool pages +
+//   index 0 = Debug view  — left rail [参数|串口] + tool pages +
 //             always-visible bottom PIP strip (live camera + 3D)
 //   index 1 = Flight view — left rail [实时监控|数据显示] + pages:
 //             monitor (big 3D + camera PiP overlay) | data (cards + serial)
 // The shared System Bar (LIVE/FPS/CAM/LAT/TX/serial + Start/Stop + mode
 // toggle) sits above both; the QStatusBar is debug-only.
+// 标定不在这里：它只在「开始 → 设备选择器 → 新建设备/重新标定」链里由
+// CalibrationDialog（模态）发起，见 device_picker_dialog.cpp。
 
 class MainWindow : public QMainWindow
 {
@@ -54,7 +55,6 @@ private slots:
     void onDetectionData(const DetectionSnapshot& snapshot);
     void onStatusChanged(const DetectionStatus& status);
     void onDetectionError(const QString& msg);
-    void onOpenSettings();
 
 private:
     void setupMenus();
@@ -69,25 +69,23 @@ private:
     void updateSysBarLive(bool active);
     void applyStatusTier(QLabel* label, const QString& base, const QString& tier);
     void setFlightMode(bool flight);
-    void setDebugView(int index);          // 0=标定 1=参数 2=串口
+    void setDebugView(int index);          // 0=参数 1=串口
     void setFlightView(int index);         // 0=实时监控 1=数据显示
     void applySettingsValues();            // embedded settings -> members (+hot update)
     void refreshSettingsWidget();          // members -> embedded settings UI
-    void updateCalibrationActive();        // start/stop calibration preview
     void renderSerialState(const DetectionStatus& status);   // sysbar serial tri-state
     void forwardSerialPanels(const DetectionStatus& status); // follow-mode panels
 
     // Mode switch: Debug (index 0) | Flight (index 1)
     QStackedWidget* modeStack_ = nullptr;
-    QStackedWidget* debugStack_ = nullptr;  // inside the Debug page: 标定|参数|串口
-    QPushButton*    railView_[3] = {nullptr, nullptr, nullptr};  // debug rail buttons
+    QStackedWidget* debugStack_ = nullptr;  // inside the Debug page: 参数|串口
+    QPushButton*    railView_[2] = {nullptr, nullptr};       // debug rail buttons
     FlightView*     flightView_ = nullptr;   // target-data cards (飞行·数据显示 left)
     bool            flightMode_ = false;
 
     // Debug main views (bottom PIP strip: live camera + 3D under the tool pages)
     VideoWidget* videoWidgetA_ = nullptr;
     Pose3DWidget* pose3D_ = nullptr;
-    CalibrationWizardWidget* calibrationWiz_ = nullptr;
     SettingsWidget* settingsWiz_ = nullptr;
     SerialPanel* serialPanel_ = nullptr;   // 串口 tool page
 
@@ -123,7 +121,7 @@ private:
     // ── Parameter storage ────────────────────────────────────────────
     // Factory defaults — loaded once from config files, never changed
     FilterConfig filterDefaults_;
-    // Working params — applied from SettingsDialog; used by startDetection()
+    // Working params — applied from the 调试「参数」页; used by startDetection()
     FilterConfig workFilter_;
     double  detectDecimate_ = 1.0;
     int     detectThreads_  = 2;
