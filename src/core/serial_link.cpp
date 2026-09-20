@@ -84,11 +84,12 @@ void SerialLink::close() {
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <algorithm>
 
-bool open_serial_auto(SerialLink& sl, int baud) {
+std::vector<std::string> list_serial_ports() {
     // Enumerate existing COM ports via QueryDosDevice instead of blindly
     // probing COM3–COM8 with blocking CreateFileA (which hangs ~200ms per
-    // non-existent port).  Only genuine system COM ports are attempted.
+    // non-existent port).  Only genuine system COM ports are returned.
     std::vector<std::string> candidates;
 
     // Fallback list for systems where QueryDosDevice is unreliable
@@ -124,8 +125,11 @@ bool open_serial_auto(SerialLink& sl, int baud) {
         // QueryDosDevice failed — fall back to static list
         for (const char* p : fallback) candidates.push_back(p);
     }
+    return candidates;
+}
 
-    for (const auto& port : candidates) {
+bool open_serial_auto(SerialLink& sl, int baud) {
+    for (const auto& port : list_serial_ports()) {
         if (sl.open(port.c_str(), baud)) return true;
     }
     sl.last_error = "no_com";

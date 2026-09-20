@@ -35,10 +35,14 @@ public:
     double  quadDecimate() const { return workDecimate_; }
     int     nThreads()     const { return workThreads_;  }
     int     refineEdges()  const { return workEdges_;    }
+    QString serialPort() const;          // "auto" 或 "COMx"
+    int     serialBaud() const;
 
     // Resync UI + working copy from outside (e.g. after modal dialog Apply).
     void setValues(const FilterConfig& filter, double decimate,
                    int threads, int edges);
+    // 串口连接参数（同属"下次开始检测生效"）：端口可能刚插/刚拔，这里会重新枚举。
+    void setSerialConfig(const QString& port, int baud);
     void setDetecting(bool detecting);
 
 signals:
@@ -47,10 +51,12 @@ signals:
 private slots:
     void onApply();
     void onRestoreDefaults();
+    void onRefreshPorts();          // 重新枚举系统串口
 
 private:
     void buildUi();
     void applyLock();               // lock editors/buttons while detecting
+    void rebuildPortList();         // 端口下拉 ← list_serial_ports()，保留当前选择
     void wireToDefaults();          // UI ← factory
     void wireUiFromWork();          // UI ← work
     void wireUiToWork();            // work ← UI
@@ -78,6 +84,11 @@ private:
     QDoubleSpinBox *quadDec_ = nullptr;
     QSpinBox       *nThreads_ = nullptr;
     QComboBox      *refineEdges_ = nullptr;
+
+    // ── 串口连接参数（下次开始检测生效）──
+    QComboBox   *serialPort_    = nullptr;   // data = "auto" 或 "COMx"
+    QComboBox   *serialBaud_    = nullptr;   // data = int 波特率
+    QPushButton *refreshPortsBtn_ = nullptr;
 
     // ── 定点量测下行（MSG_POSE_FEEDBACK，可运行中热更）──
     QCheckBox      *poseEnable_ = nullptr;

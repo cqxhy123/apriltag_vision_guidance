@@ -520,6 +520,8 @@ void MainWindow::applySettingsValues()
     detectDecimate_ = settingsWiz_->quadDecimate();
     detectThreads_  = settingsWiz_->nThreads();
     detectEdges_    = settingsWiz_->refineEdges();
+    serialPort_     = settingsWiz_->serialPort();   // 下次开始检测生效（与其它一致）
+    serialBaud_     = settingsWiz_->serialBaud();
     if (worker_)
         QMetaObject::invokeMethod(worker_, "updateFilterConfig",
             Qt::QueuedConnection, Q_ARG(FilterConfig, workFilter_));
@@ -527,9 +529,10 @@ void MainWindow::applySettingsValues()
 
 void MainWindow::refreshSettingsWidget()
 {
-    if (settingsWiz_)
-        settingsWiz_->setValues(workFilter_, detectDecimate_,
-                                detectThreads_, detectEdges_);
+    if (!settingsWiz_) return;
+    settingsWiz_->setValues(workFilter_, detectDecimate_,
+                            detectThreads_, detectEdges_);
+    settingsWiz_->setSerialConfig(serialPort_, serialBaud_);
 }
 
 // ─── Worker ───────────────────────────────────────────────────────────

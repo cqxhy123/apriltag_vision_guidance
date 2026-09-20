@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -38,4 +40,10 @@ struct SerialLink {
 #endif
 };
 
+// 枚举系统现有串口，按编号升序（如 {"COM3","COM5","COM10"}）。Win32 走
+// QueryDosDevice（不盲目试 CreateFileA，后者对不存在的端口每次阻塞 ~200ms）。
+// GUI 的端口下拉用它，别再各写一份枚举。
+std::vector<std::string> list_serial_ports();
+
+// 依次尝试 list_serial_ports() 里的端口，第一个打开成功即返回。
 bool open_serial_auto(SerialLink& sl, int baud = 9600);

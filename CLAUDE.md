@@ -55,7 +55,7 @@ Key layers:
   per-frame detection loop), `flight_view` (status pill + channel cards,
   reused as the data-page left column), `monitor_page` (flight monitor host),
   `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`
-  (调试 rail「参数」内嵌页 —— 唯一的参数入口；飞行 rail 不设参数入口，模态 `SettingsDialog` 已于 2026-09-20 删除),
+  (调试 rail「参数」内嵌页 —— 唯一的参数入口，含**串口端口/波特率**下拉（端口用 core 的 `list_serial_ports()`）；飞行 rail 不设参数入口，模态 `SettingsDialog` 已于 2026-09-20 删除),
   `calibration_wizard_widget`/`calibration_dialog` (仅模态：调试页**没有**常驻标定页，
   标定只在「开始/打开摄像头 → 设备选择器 → 新建设备…/重新标定…」链里发起；标定目标 = 登记设备 key;
   空格=捕获走向导级 `QShortcut`（仅对话框 active 时启用），参数框 `editingFinished` 回收内嵌 QLineEdit 焦点
@@ -63,7 +63,7 @@ Key layers:
   设备选择/管理 = `device_picker_dialog` + `device_store` (登记表 `calibration/devices.txt`;
   取代旧 `camera_selector_dialog`/`video_selector_dialog` 与 `config/calib_names.txt`),
   `serial_panel` (串口面板 — 调试「串口」页 & 飞行「数据显示」右侧; 仅跟随检测
-  follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示),
+  follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示；连接参数在「参数」页的串口组里选),
   `theme`. `charts_widget` was removed (no Qt6::Charts).
 
 **Data flow:** camera → `CaptureThread`（独立线程）/ 视频文件 → `cv::VideoCapture`（直接读，不经 CaptureThread）→ `DetectionWorker` (QTimer-driven) → AprilTag detect → EPnP pose → `FusionPipeline` (fuse + EWMA) → CSV log + 制导 PID (`pid_guidance`) → `FixedRateTransmitter` (MSG_GUIDANCE_TARGET 指令帧) ；同一帧位姿另经 `PoseFeedback` → `sendPose` (MSG_POSE_FEEDBACK 量测帧)。两帧各由 `pid_enabled` / `pose_feedback_enabled` 独立开关，共用一次 `tryWriteFrame`。

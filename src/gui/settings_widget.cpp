@@ -6,6 +6,9 @@
 #include <QGroupBox>
 #include <QScrollArea>
 #include <QHash>
+#include <QPushButton>
+
+#include "serial_link.h"   // list_serial_ports()
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -185,6 +188,38 @@ void SettingsWidget::buildUi()
         {"refine_edges",  refineEdges_},
     });
 
+    // ═══ 串口（连接参数，与检测参数一样「下次开始检测生效」）═══════════════
+    // 端口必须能选：DetectionWorker 在 start() 里才开串口，而"自动"是取编号最小的
+    // 那个口 —— 机器上还有别的串口（蓝牙虚拟口、板子调试口）时会连错。
+    serialPort_ = new QComboBox(formWidget);
+    serialPort_->setMinimumWidth(150);
+    serialPort_->setToolTip("USB-RF / 串口设备所在的 COM 口。\n"
+                            "「自动」＝按编号取第一个能打开的口，多串口机器上可能挑错，"
+                            "建议明确选中自己的设备；刚插上设备时点「刷新」重新枚举。");
+    serialBaud_ = new QComboBox(formWidget);
+    for (int b : {9600, 14400, 19200, 38400, 57600, 115200, 128000, 256000})
+        serialBaud_->addItem(QString::number(b), b);
+    serialBaud_->setToolTip("两端必须一致；USB-RF 模块自己的串口速率也要设成这个值，\n"
+                            "否则 PC 显示「已连接」但对端收不到。");
+    refreshPortsBtn_ = new QPushButton("刷新", formWidget);
+    refreshPortsBtn_->setCursor(Qt::PointingHandCursor);
+    refreshPortsBtn_->setToolTip("重新枚举系统串口（设备刚插上/刚拔掉时用）");
+    connect(refreshPortsBtn_, &QPushButton::clicked, this, &SettingsWidget::onRefreshPorts);
+
+    auto* portRow = new QWidget(formWidget);
+    auto* portRowLay = new QHBoxLayout(portRow);
+    portRowLay->setContentsMargins(0, 0, 0, 0);
+    portRowLay->setSpacing(6);
+    portRowLay->addWidget(serialPort_, 1);
+    portRowLay->addWidget(refreshPortsBtn_);
+
+    addGroup("串口（下次开始检测生效）", {
+        {"端口",   portRow},
+        {"波特率", serialBaud_},
+    });
+    rebuildPortList();
+    serialBaud_->setCurrentIndex(serialBaud_->findData(57600));
+
     // ═══ PID · 视觉制导（目标姿态角，可运行中热更）═══════════════════════
     auto* pidGrp = new QGroupBox("PID · 目标姿态角（视觉制导）", formWidget);
     auto* pidLay = new QVBoxLayout(pidGrp);
@@ -345,7 +380,8 @@ void SettingsWidget::applyLock()
     // 锁住会逼用户每改一次就停一次检测、丢掉实时读数。
     QList<QWidget*> editors = {
         alphaMin_, alphaMax_, refArea_, resetN_, warmupN_, maxRpe_,
-        roiMargin_, roiFF_, quadDec_, nThreads_, refineEdges_
+        roiMargin_, roiFF_, quadDec_, nThreads_, refineEdges_,
+        serialPort_, serialBaud_, refreshPortsBtn_   // 串口连接参数：下次开始生效
     };
     for (auto* w : editors)
         if (w) w->setEnabled(!detecting_);
@@ -366,6 +402,61 @@ void SettingsWidget::setValues(const FilterConfig& filter, double decimate,
     workThreads_ = threads;
     workEdges_ = edges;
     wireUiFromWork();
+}
+
+// ─── 串口连接参数 ─────────────────────────────────────────────────────────
+
+void SettingsWidget::rebuildPortList()
+{
+    const QString keep = serialPort();   // 当前选择（还没建项时 getter 返回 "auto"）
+    serialPort_->clear();
+    serialPort_->addItem("自动（首个可用）", QString("auto"));
+    for (const auto& p : list_serial_ports())
+        serialPort_->addItem(QString::fromStdString(p), QString::fromStdString(p));
+
+    int idx = serialPort_->findData(keep);
+    if (idx < 0 && keep != "auto") {
+        // 选中的口当前不在线（设备拔了）：保留这一条并标注，别静默改成别的口
+        serialPort_->addItem(keep + "（当前不在线）", keep);
+        idx = serialPort_->count() - 1;
+    }
+    serialPort_->setCurrentIndex(idx < 0 ? 0 : idx);
+}
+
+void SettingsWidget::onRefreshPorts()
+{
+    rebuildPortList();
+}
+
+QString SettingsWidget::serialPort() const
+{
+    if (!serialPort_) return QString("auto");
+    const QVariant v = serialPort_->currentData();
+    return v.isValid() ? v.toString() : QString("auto");
+}
+
+int SettingsWidget::serialBaud() const
+{
+    if (!serialBaud_) return 57600;
+    const QVariant v = serialBaud_->currentData();
+    return v.isValid() ? v.toInt() : 57600;
+}
+
+void SettingsWidget::setSerialConfig(const QString& port, int baud)
+{
+    if (serialBaud_) {
+        const int bi = serialBaud_->findData(baud);
+        if (bi >= 0) serialBaud_->setCurrentIndex(bi);
+    }
+    if (!serialPort_) return;
+    rebuildPortList();                 // 端口列表按当前系统状态重建
+    const QString want = port.isEmpty() ? QString("auto") : port;
+    int idx = serialPort_->findData(want);
+    if (idx < 0) {                     // 注册表里存的口已不在线 → 补一条并选中
+        serialPort_->addItem(want + "（当前不在线）", want);
+        idx = serialPort_->count() - 1;
+    }
+    serialPort_->setCurrentIndex(idx);
 }
 
 void SettingsWidget::wireToDefaults()
