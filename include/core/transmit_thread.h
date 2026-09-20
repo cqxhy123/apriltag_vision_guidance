@@ -40,6 +40,11 @@ public:
     /// timestamp 去重。外推/丢失帧由调用方置 valid=false 后照样下发。
     void sendPose(const PoseFeedback& pose);
 
+    /// **实测下行帧率**（帧/秒）：每秒真正写到串口线上的协议帧数（0x02 与 0x03
+    /// 各算一帧），不是轮询节拍、也不是 write 次数。两帧都开时约为视觉帧率的 2 倍。
+    /// 每秒结算一次，一阶平滑抑制抖动；未连接时为 0。
+    double measuredFrameHz() const { return frame_hz_.load(); }
+
     struct ImuData {
         float ax, ay, az;
         float gx, gy, gz;
@@ -73,6 +78,11 @@ private:
     int                  write_fail_count_ = 0;
     static constexpr int kMaxWriteFails = 3;
     int tx_ms_;
+
+    // 实测下行帧率（只由 loop 线程写，别处只读）
+    std::atomic<double>  frame_hz_{0.0};
+    double               framesInWindow_ = 0.0;
+    std::chrono::steady_clock::time_point hzWindowStart_{};
 
     // ── Traffic snapshot (for the GUI serial monitor) ────────────────
     std::mutex        traffic_mtx_;

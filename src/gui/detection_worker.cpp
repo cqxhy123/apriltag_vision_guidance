@@ -792,7 +792,9 @@ void DetectionWorker::applyLinkState(DetectionStatus& s)
         s.serialRetrying = false;
         s.serialPort = transmitter_->connectedPort();
         if (s.serialPort.empty()) s.serialPort = serialPort_;
-        s.txHz = 1000 / 20;
+        // 实测下行帧率（transmitter 每秒结算；两帧都开时 ≈ 2× 视觉帧率）。
+        // 不再用「1000/20 = 50Hz」那个名义节拍 —— 它量的是轮询次数，不是发帧数。
+        s.txHz = (int)(transmitter_->measuredFrameHz() + 0.5);
         return;
     }
     // Not connected now.
@@ -849,7 +851,9 @@ void DetectionWorker::onSerialRetryTimeout()
         currentStatus_.serialPort = transmitter_->connectedPort();
         if (currentStatus_.serialPort.empty())
             currentStatus_.serialPort = serialPort_;
-        currentStatus_.txHz = 1000 / 20;
+        // 刚重连上还不知道实测帧率（transmitter 每秒才结算一次）：留给
+        // applyLinkState 在随后每帧填入实测值，避免显示一个假的标称值。
+        currentStatus_.txHz = 0;
     } else {
         currentStatus_.serialState = DetectionStatus::LinkFailed;
         currentStatus_.serialRetrying = true;

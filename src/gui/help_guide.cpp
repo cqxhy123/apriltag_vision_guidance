@@ -63,7 +63,7 @@ static const char* kFullHtml = R"(
 <h2>界面布局（调试视图）</h2>
 <table>
 <tr><th>区域</th><th>内容</th></tr>
-<tr><td>顶部系统栏</td><td>LIVE / IDLE &bull; FPS（检测帧率）&bull; CAM（源 &bull; 实际分辨率 &bull; 协商到的采集后端 &bull; 实测采集帧率）&bull; LAT（检测单帧周期；显示侧吃紧时附 <b>UI n ms</b> = GUI 线程每帧刷新耗时，用于分辨瓶颈在采集侧还是显示侧）&bull; TX &bull; 串口三态（绿=已连 / 黄=重连 / 红=失败原因）&bull; 开始 / 停止 &bull; 模式切换（显示当前模式）</td></tr>
+<tr><td>顶部系统栏</td><td>LIVE / IDLE &bull; FPS（检测帧率）&bull; CAM（源 &bull; 实际分辨率 &bull; 协商到的采集后端 &bull; 实测采集帧率）&bull; LAT（检测单帧周期；显示侧吃紧时附 <b>UI n ms</b> = GUI 线程每帧刷新耗时，用于分辨瓶颈在采集侧还是显示侧）&bull; TX（实测下行帧率：每秒真写到串口线上的协议帧数；两帧都开时约 2× 视觉帧率，未测出前显示 --）&bull; 串口三态（绿=已连 / 黄=重连 / 红=失败原因）&bull; 开始 / 停止 &bull; 模式切换（显示当前模式）</td></tr>
 <tr><td>左侧栏</td><td>参数 / 串口（两页切换）</td></tr>
 <tr><td>主区</td><td>当前工具页：参数编辑 / 串口监视</td></tr>
 <tr><td>底部小窗条</td><td>实时标注视频 + 3D 姿态（常驻，检测运行时更新）</td></tr>

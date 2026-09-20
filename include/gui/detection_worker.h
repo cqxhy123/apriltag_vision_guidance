@@ -77,7 +77,7 @@ struct DetectionStatus
     double tagMaxRpe = 0.0;
     int    confidence = 0;  // 0–100
     std::string serialPort;
-    int txHz = 0;
+    int txHz = 0;   // 实测下行帧率(帧/s)：transmitter 每秒结算真写上线上的协议帧数
 
     // Serial link feedback (worker auto-retry state machine).
     LinkState serialState = LinkIdle;

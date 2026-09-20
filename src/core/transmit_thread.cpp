@@ -25,6 +25,9 @@ void FixedRateTransmitter::sendPose(const PoseFeedback& pose)
 
 void FixedRateTransmitter::loop()
 {
+    hzWindowStart_ = steady_clock::now();
+    framesInWindow_ = 0.0;
+
     while (running_.load(memory_order_acquire)) {
         this_thread::sleep_for(milliseconds(tx_ms_));
 
@@ -41,11 +44,25 @@ void FixedRateTransmitter::loop()
         // 替换 last_tx_hex_，分两次写会让先发的那帧被覆盖掉）。FC 侧按 0xAA55
         // 同步头逐帧扫描，粘包无影响。
         // 两路各自独立判 fresh：某帧没新数据就不发，故同一 tick 可能只发其中一帧。
+        const int nFrames = (freshT ? 1 : 0) + (freshP ? 1 : 0);
         uint8_t buf[GUIDANCE_FRAME_LEN + POSE_FEEDBACK_FRAME_LEN];
         int n = 0;
         if (freshT) { pack_target_frame(buf + n, t); n += GUIDANCE_FRAME_LEN; }
         if (freshP) { pack_pose_frame(buf + n, p);   n += POSE_FEEDBACK_FRAME_LEN; }
-        if (n > 0) tryWriteFrame(buf, n);
+        if (n > 0 && tryWriteFrame(buf, n))
+            framesInWindow_ += nFrames;   // 真写上线才计数
+
+        // 每秒结算实测下行帧率（帧/秒）。一阶平滑：1s 窗口的原始计数会随视觉
+        // 帧率一起抖，取整显示会跳。
+        const auto now = steady_clock::now();
+        const double elapsed = duration<double>(now - hzWindowStart_).count();
+        if (elapsed >= 1.0) {
+            const double hz = framesInWindow_ / elapsed;
+            const double prev = frame_hz_.load();
+            frame_hz_.store(prev > 0.0 ? prev * 0.6 + hz * 0.4 : hz);
+            framesInWindow_ = 0.0;
+            hzWindowStart_ = now;
+        }
 
         readIncoming();   // always drain the RX side (IMU / replies)
     }

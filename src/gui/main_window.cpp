@@ -152,7 +152,7 @@ void MainWindow::setupUi()
     debugH->setContentsMargins(0, 0, 0, 0);
     debugH->setSpacing(0);
 
-    // Left rail — the three tool pages
+    // Left rail — the two tool pages (参数 / 串口)
     auto* rail = new QWidget;
     rail->setObjectName("rail");
     rail->setFixedWidth(84);
@@ -373,7 +373,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     // Serial link metrics — moved out of the status bar to declutter it
     sysTxLabel_ = new QLabel("TX --");
     sysTxLabel_->setObjectName("sysMetricLabel");
-    sysTxLabel_->setToolTip("下行发送速率：向飞控发送目标姿态角帧（MSG_GUIDANCE_TARGET）的 Hz");
+    sysTxLabel_->setToolTip("实测下行帧率：每秒真正写到串口线上的协议帧数（MSG_GUIDANCE_TARGET + MSG_POSE_FEEDBACK 各算一帧）。两帧都开时约为视觉帧率的 2 倍；不是发送线程的轮询节拍。");
     row->addWidget(sysTxLabel_);
     auto* sepTx = new QLabel("·");
     sepTx->setObjectName("sysSeparator");
@@ -819,7 +819,9 @@ void MainWindow::renderSerialState(const DetectionStatus& status)
 {
     if (sysTxLabel_) {
         const bool on = (status.serialState == DetectionStatus::LinkConnected);
-        sysTxLabel_->setText(on ? QString("TX %1Hz").arg(status.txHz) : QString("TX --"));
+        // txHz 是实测值，每秒才结算一次；刚连上还没测出来时显示 "--" 而不是 "0Hz"
+        sysTxLabel_->setText(on && status.txHz > 0 ? QString("TX %1Hz").arg(status.txHz)
+                                                   : QString("TX --"));
     }
     if (!sysSerialLabel_) return;
 
