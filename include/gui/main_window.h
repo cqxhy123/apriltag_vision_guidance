@@ -102,6 +102,7 @@ private:
     QLabel* sysFpsValue_ = nullptr;
     QLabel* sysCamValue_ = nullptr;
     QLabel* sysLatencyValue_ = nullptr;
+    QString latTipBase_;                 // LAT 的静态说明（动态追加分项明细用）
     QLabel* sysSerialLabel_ = nullptr;   // lives in the system bar, not the status bar
     QLabel* sysTxLabel_ = nullptr;       // lives in the system bar, not the status bar
     QPushButton* sysStartBtn_ = nullptr;

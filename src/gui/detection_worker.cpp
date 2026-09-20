@@ -272,6 +272,7 @@ void DetectionWorker::start(const DetectionConfig& config)
     lastFpsTime_ = t0_;
     frameCount_ = 0;
     currentFps_ = 0.0;
+    procAccMs_ = 0.0; procFrames_ = 0; procMsAvg_ = 0.0;   // 单帧处理耗时统计
     frameInFlight_.store(false);   // 上一轮可能停在「已发未确认」
 
     currentStatus_.state = DetectionStatus::Idle;
@@ -299,12 +300,19 @@ void DetectionWorker::start(const DetectionConfig& config)
 
     // Start processing timer.
     // 设备模式：定时器只是「该来帧了」的唤醒源，真正节奏由采集端决定
-    // （processNextFrame 会阻塞等帧）。因此 interval 必须短于相机周期，否则轮次
-    // 不足直接掉帧：33ms 请求实测约 37ms > 相机 32ms 周期 → 只有 21fps。
+    // （processNextFrame 会阻塞等帧）。每轮推进的帧数是**向上取整**：
+    //
+    //     实际周期 = ceil((interval + 单帧处理耗时 P) / 相机周期 T) × T
+    //
+    // 所以判据不是「interval < T」，而是 **interval + P < T**：一旦超过 T，就变成
+    // 每 2 帧才处理 1 帧（帧率直接减半），超过 2T 就减到三分之一。
+    // 实测（30fps 相机 + 处理 17ms + interval 20ms = 37ms > 33ms）→ 掉到 15fps。
+    // 故 interval 取 5ms 把预算还给处理：5 + P < 33 ⇒ P < 28ms 即跑满 30fps。
     // 另须用 PreciseTimer —— CoarseTimer 走 WM_TIMER，被 Windows 15.6ms 时钟
     // 粒度量化，33ms 会被推到约 47ms（21fps）。
+    // 单帧处理耗时 P 由系统栏 LAT 的「处理 n ms」实时显示（processor 每秒结算）。
     // 视频模式不受此约束（文件读不阻塞等帧），interval 直接决定回放速度。
-    int interval = isVideoMode_ ? std::max(1, (int)(1000.0 / videoFps_)) : 20;
+    int interval = isVideoMode_ ? std::max(1, (int)(1000.0 / videoFps_)) : 5;
     processTimer_ = new QTimer(this);
     processTimer_->setTimerType(Qt::PreciseTimer);
     connect(processTimer_, &QTimer::timeout, this, &DetectionWorker::processNextFrame);
@@ -363,6 +371,17 @@ void DetectionWorker::processNextFrame()
         return;
     }
 
+    // 单帧处理耗时的计时起点：放在「读到帧之后」，所以不含阻塞等帧的时间
+    // （等帧是相机节奏，不是我们的开销）。终点在本函数末尾。
+    const auto tProc0 = std::chrono::steady_clock::now();
+    // 分项计时：每 lap 一次，把「上一段」的耗时计入累加器（每秒结算成 procDetail_）
+    auto tStage = tProc0;
+    auto lap = [&](int idx) {
+        const auto now2 = std::chrono::steady_clock::now();
+        stageAcc_[idx] += std::chrono::duration<double, std::milli>(now2 - tStage).count();
+        tStage = now2;
+    };
+
     // FPS tracking
     frameCount_++;
     auto now = std::chrono::steady_clock::now();
@@ -371,6 +390,25 @@ void DetectionWorker::processNextFrame()
         currentFps_ = frameCount_ / elapsed;
         frameCount_ = 0;
         lastFpsTime_ = now;
+        // 单帧处理耗时（每秒平均）。它 + 定时器间隔必须 < 相机周期，否则每轮推进
+        // 2 帧、帧率减半 —— 见 start() 里定时器那段的推导。同时把**分项**结算成
+        // 一行字符串（系统栏 LAT 的 tooltip），用来定位这几十毫秒花在哪一段。
+        if (procFrames_ > 0) {
+            procMsAvg_ = procAccMs_ / procFrames_;
+            const double inv = 1.0 / procFrames_;
+            char buf[256];
+            std::snprintf(buf, sizeof(buf),
+                "阶段(ms/帧): 灰度+ROI %.1f · 检测 %.1f · 位姿 %.1f · 融合 %.1f · "
+                "制导 %.1f · 量测+CSV %.1f · 快照+emit %.1f   ⇒ 处理 %.1f ms",
+                stageAcc_[PS_GRAY] * inv, stageAcc_[PS_DETECT] * inv,
+                stageAcc_[PS_ESTIMATE] * inv, stageAcc_[PS_FUSE] * inv,
+                stageAcc_[PS_CTRL] * inv, stageAcc_[PS_CSV] * inv,
+                stageAcc_[PS_EMIT] * inv, procMsAvg_);
+            procDetail_ = buf;
+            for (double& v : stageAcc_) v = 0.0;
+            procAccMs_ = 0.0;
+            procFrames_ = 0;
+        }
         // 采集侧实测出帧率（相机/图传自己给到的速率）。检测帧率 ≤ min(采集, 处理
         // 能力)：两者接近说明瓶颈在检测/显示，采集明显更低说明相机那边就只给到
         // 这么多（带宽、后端协商、供电）。
@@ -396,6 +434,7 @@ void DetectionWorker::processNextFrame()
     } else {
         roiFfCounter_ = filterConfig_.roi_full_frame_interval;
     }
+    lap(PS_GRAY);   // 灰度转换 + ROI 计算
 
     image_u8_t im = { gray_detect.cols, gray_detect.rows,
                       (int)gray_detect.step, gray_detect.data };
@@ -417,8 +456,10 @@ void DetectionWorker::processNextFrame()
     }
 
     // 3. Pose estimation for each tag
+    lap(PS_DETECT);   // apriltag 检测（+ROI 偏移回全图）
     std::vector<TagPose> poses = estimate_and_annotate_tags(
         dets, gray, frameA_, tagConfigs_, K_, D_, filterConfig_.max_rpe);
+    lap(PS_ESTIMATE); // 逐标签 EPnP/RPE + 标绘
 
     // 4. Multi-tag spatial fusion + temporal filtering
     FusedPose fused = fusionPipeline_->process(poses);
@@ -442,6 +483,7 @@ void DetectionWorker::processNextFrame()
 
     cv::Vec3d velBody(0, 0, 0);
     PidGuidance::Output pidOut;
+    lap(PS_FUSE);   // 融合 + 位姿分解 + 帧间隔/速度换算
 
     if (poseUsable) {
 
@@ -495,6 +537,7 @@ void DetectionWorker::processNextFrame()
                 transmitter_->sendTarget(lastTarget_);
             }
         }
+        lap(PS_CTRL);   // 位姿分解 + 平台中心标绘 + 速度换算 + 制导 PID/下发
 
         // 定点量测帧（MSG_POSE_FEEDBACK，30B）：此模式下 PC 是传感器不是控制器 ——
         // 飞控自己的估计器把本帧当低频绝对量测，补 IMU/GPS 的长期漂移。
@@ -548,6 +591,7 @@ void DetectionWorker::processNextFrame()
             pd.pid_target_deg = Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_deg);
             csvLogger_.write(pd);
         }
+        lap(PS_CSV);   // 定点量测帧组装 + CSV 逐标签写（异步入队，不是磁盘 I/O）
     }
 
     // 视觉丢失 / 位姿不可用：让 PID 按配置速率把目标角回中并继续下发，而不是
@@ -619,6 +663,8 @@ void DetectionWorker::processNextFrame()
         s.state = DetectionStatus::OK;
     }
     s.fps = currentFps_;
+    s.procMs = procMsAvg_;
+    s.procDetail = procDetail_;
     s.camInfo = camInfo_;
     s.distance = fused.valid ? fused.distance : 0.0;
     s.tagCount = fused.tag_count;
@@ -641,6 +687,14 @@ void DetectionWorker::processNextFrame()
         if (transmitter_->takeTraffic(tx, rx))
             emit serialTraffic(QString::fromStdString(tx), QString::fromStdString(rx));
     }
+
+    lap(PS_EMIT);   // 快照 + 三次 emit（显示帧要预缩放 + QImage 拷贝）
+
+    // 单帧处理耗时收尾（起点 tProc0 在读到帧之后，故不含等帧）：
+    // 这个值 + 定时器间隔必须 < 相机周期，否则每轮推进 2 帧、帧率减半。
+    procAccMs_ += std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tProc0).count();
+    procFrames_++;
 }
 
 // ─── Snapshot ──────────────────────────────────────────────────────

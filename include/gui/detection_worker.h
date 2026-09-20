@@ -71,6 +71,8 @@ struct DetectionStatus
 
     State state = Idle;
     double fps = 0.0;
+    double procMs = 0.0;   // 单帧**处理**耗时(ms，不含等帧)，每秒平均。
+                           // 与定时器间隔一起决定实际帧率：见 processNextFrame 的推导
     double distance = 0.0;
     int tagCount = 0;
     int tagTotal = 0;
@@ -87,6 +89,8 @@ struct DetectionStatus
 
     // 采集源显示：camera "CAM 0 · 1280×720" / video "VIDEO · …"
     std::string camInfo;
+    // 单帧处理耗时的分项明细（每秒刷新，几段各占多少 ms）——诊断帧率瓶颈用
+    std::string procDetail;
 };
 
 // 融合位姿的一次性分解结果：同一帧内 显示/CSV/制导/快照 共享，避免各消费点
@@ -215,6 +219,16 @@ private:
     std::chrono::steady_clock::time_point lastFpsTime_;
     int frameCount_ = 0;
     double currentFps_ = 0.0;
+    // 单帧处理耗时统计（每秒结算一次）
+    double procAccMs_ = 0.0;
+    int    procFrames_ = 0;
+    double procMsAvg_ = 0.0;
+    // 处理耗时的**分项**累加（ms）：定位"处理 n ms"到底花在哪一段。
+    // 每秒结算成 procDetail_（字符串）→ 系统栏 LAT 的 tooltip。
+    enum ProcStage { PS_GRAY, PS_DETECT, PS_ESTIMATE, PS_FUSE,
+                     PS_CTRL, PS_CSV, PS_EMIT, PS_N };
+    double stageAcc_[PS_N] = {};
+    std::string procDetail_;
 };
 
 Q_DECLARE_METATYPE(DetectionConfig)

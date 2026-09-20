@@ -26,7 +26,8 @@ public:
     bool open_auto(int baud);
     bool isConnected() const;
 
-    /// Port actually connected to (last_port) while serial_ok_, else empty.
+    /// Port actually connected to, else empty. **不碰串口 I/O 锁**（走端口名缓存）——
+    /// 检测线程每帧都要问它，绝不能被串口读写的锁挡住。
     std::string connectedPort() const;
     /// Machine-readable reason of the last failed open (see SerialLink::last_error).
     std::string lastError() const;
@@ -55,7 +56,8 @@ public:
 private:
     void loop();
     bool tryWriteFrame(const uint8_t* data, int len);
-    void readIncoming();   // receive + accumulate raw bytes (串口面板显示用)
+    int  readIncoming();   // receive + accumulate raw bytes；返回本次读到的字节数
+    void setConnectedPort(const char* p);   // 端口名缓存（open/重连时更新）
 
     SerialLink           sl_;
     std::thread          thr_;
@@ -82,4 +84,8 @@ private:
     std::string       last_tx_hex_;   // hex of the last successful TX burst
                                       // (guidance + pose frames written in one tick)
     std::string       rx_pending_;    // raw RX bytes since last takeTraffic()
+
+    // 端口名缓存（读侧无锁路径用）。锁序固定：io_mtx_ → port_mtx_，绝不反向。
+    mutable std::mutex port_mtx_;
+    std::string        connected_port_;
 };

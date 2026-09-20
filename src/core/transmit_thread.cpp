@@ -60,11 +60,12 @@ void FixedRateTransmitter::loop()
             hzWindowStart_ = now;
         }
 
-        readIncoming();   // always drain the RX side (原始字节→串口面板)
+        // 抽空驱动缓冲（读是"立即返回"模式，抽到 0 字节为止；上限防病态设备）
+        for (int i = 0; i < 16 && readIncoming() > 0; i++) {}
     }
 }
 
-void FixedRateTransmitter::readIncoming()
+int FixedRateTransmitter::readIncoming()
 {
     char buf[128];
     int n;
@@ -72,7 +73,7 @@ void FixedRateTransmitter::readIncoming()
         lock_guard<mutex> lk(io_mtx_);
         n = sl_.receive(buf, (int)sizeof(buf));
     }
-    if (n <= 0) return;
+    if (n <= 0) return 0;
 
     {
         lock_guard<mutex> lk(traffic_mtx_);
@@ -80,6 +81,13 @@ void FixedRateTransmitter::readIncoming()
         if (rx_pending_.size() > 8192)                  // bound the snapshot
             rx_pending_.erase(0, rx_pending_.size() - 8192);
     }
+    return n;
+}
+
+void FixedRateTransmitter::setConnectedPort(const char* p)
+{
+    lock_guard<mutex> lk(port_mtx_);
+    connected_port_ = (p && *p) ? std::string(p) : std::string();
 }
 
 void FixedRateTransmitter::start()
@@ -95,27 +103,37 @@ void FixedRateTransmitter::stop()
 
 bool FixedRateTransmitter::open(const char* port, int baud)
 {
-    lock_guard<mutex> lk(io_mtx_);
-    bool ok = sl_.open(port, baud);
-    serial_ok_ = ok;
-    write_fail_count_ = 0;
+    bool ok;
+    {
+        lock_guard<mutex> lk(io_mtx_);
+        ok = sl_.open(port, baud);
+        serial_ok_ = ok;
+        write_fail_count_ = 0;
+    }
+    setConnectedPort(ok ? port : nullptr);   // 锁序：io_mtx_ 先于 port_mtx_
     return ok;
 }
 
 bool FixedRateTransmitter::open_auto(int baud)
 {
-    lock_guard<mutex> lk(io_mtx_);
-    bool ok = open_serial_auto(sl_, baud);
-    serial_ok_ = ok;
-    write_fail_count_ = 0;
+    bool ok;
+    std::string port;
+    {
+        lock_guard<mutex> lk(io_mtx_);
+        ok = open_serial_auto(sl_, baud);
+        serial_ok_ = ok;
+        write_fail_count_ = 0;
+        if (ok) port = sl_.last_port;
+    }
+    setConnectedPort(port.empty() ? nullptr : port.c_str());
     return ok;
 }
 
 std::string FixedRateTransmitter::connectedPort() const
 {
-    lock_guard<mutex> lk(io_mtx_);
-    if (serial_ok_ && sl_.isOpen()) return sl_.last_port;
-    return std::string();
+    if (!serial_ok_.load()) return std::string();
+    lock_guard<mutex> lk(port_mtx_);
+    return connected_port_;
 }
 
 std::string FixedRateTransmitter::lastError() const
@@ -160,9 +178,11 @@ bool FixedRateTransmitter::tryWriteFrame(const uint8_t* data, int len)
         if (sl_.open(sl_.last_port.c_str(), sl_.last_baud)) {
             write_fail_count_ = 0;
             serial_ok_ = true;
+            setConnectedPort(sl_.last_port.c_str());
             cout << "[SERIAL] Reconnected." << endl;
         } else {
             serial_ok_ = false;
+            setConnectedPort(nullptr);
             cerr << "[SERIAL] Reconnect failed." << endl;
         }
     }

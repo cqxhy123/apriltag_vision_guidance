@@ -367,10 +367,10 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     addMetric("FPS", sysFpsValue_, "sysMetricAccent", "每秒处理的帧数（越高越流畅）");
     addMetric("CAM", sysCamValue_, "sysMetricValue",
               "采集源 · 实际分辨率 · 协商后端 · 实测采集帧率（与 FPS 对照可分辨瓶颈在采集侧还是检测/显示侧）");
-    addMetric("LAT", sysLatencyValue_, "sysMetricValue",
-              "检测单帧周期（≈1000/检测FPS）；吃紧时附「· UI n ms」= GUI 线程每帧刷新耗时");
-
-    // Serial link metrics — moved out of the status bar to declutter it
+    latTipBase_ = "检测整周期（≈1000/检测FPS）· 处理 = 单帧计算耗时（不含等帧）· "
+                  "吃紧时附 UI = GUI 线程每帧刷新耗时。处理+唤醒间隔超过相机周期就会掉一半帧。"
+                  "悬浮可见分项明细";
+    addMetric("LAT", sysLatencyValue_, "sysMetricValue", latTipBase_);
     sysTxLabel_ = new QLabel("TX --");
     sysTxLabel_->setObjectName("sysMetricLabel");
     sysTxLabel_->setToolTip("实测下行帧率：每秒真正写到串口线上的协议帧数（MSG_GUIDANCE_TARGET + MSG_POSE_FEEDBACK 各算一帧）。两帧都开时约为视觉帧率的 2 倍；不是发送线程的轮询节拍。");
@@ -776,11 +776,18 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
     if (sysLatencyValue_ && status.fps > 0.5) {
         double latMs = 1000.0 / status.fps;
         QString txt = QString("%1 ms").arg(latMs, 0, 'f', 1);
-        // GUI 侧每帧耗时只在真吃紧时附在后面（取整 → 文本不抖动，平时不占地方）。
-        // 两个数一起看就知道该优化哪头：UI 高 = 显示/刷新拖累界面，采集帧率低 = 相机那边慢。
+        // 三段预算：LAT = 整周期(1000/检测FPS)；处理 = 单帧计算耗时（不含等帧）；
+        // UI = GUI 线程每帧刷新耗时（只在吃紧时显示）。
+        // 「处理 + 定时器间隔」超过一个相机周期就会掉一半帧 —— 见 worker 定时器注释。
+        if (status.procMs > 0.0)
+            txt += QString(" · 处理 %1 ms").arg(status.procMs, 0, 'f', 0);
         if (guiCostEwmaMs_ >= 8.0)
-            txt += QString(" · UI %1").arg(guiCostEwmaMs_, 0, 'f', 0);
+            txt += QString(" · UI %1 ms").arg(guiCostEwmaMs_, 0, 'f', 0);
         sysLatencyValue_->setText(txt);
+        // 分项明细（每秒刷新）放 tooltip：悬浮 LAT 即可看到处理耗时花在哪一段
+        if (!status.procDetail.empty())
+            sysLatencyValue_->setToolTip(latTipBase_ + QStringLiteral("\n\n")
+                                         + QString::fromStdString(status.procDetail));
         // Latency matters more than raw FPS — highlight anomalies with the
         // same three-tier pattern used for confidence / tag quality.
         QString latTier = latMs <= 50.0 ? "" : latMs <= 100.0 ? "Warn" : "Error";

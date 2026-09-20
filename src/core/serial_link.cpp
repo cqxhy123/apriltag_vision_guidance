@@ -19,10 +19,15 @@ bool SerialLink::open(const char* port, int baud) {
         return false;
     }
 
+    // 读超时必须配成**立即返回**：ReadIntervalTimeout=MAXDWORD 且总超时为 0 时，
+    // ReadFile 有多少取多少、没有就立刻返回 0。否则（有限 interval + 有限总超时）
+    // 端口空闲时 ReadFile 会一直等到总超时（1×128+10 ≈ 138 ms）才返回 —— 这段时间
+    // 调用方若还握着串口锁，就会把发送节拍和其他线程的查询一起卡住（实测：检测线程
+    // 每帧的 connectedPort() 因此随机停 40 ms+，帧率直接减半；下行也从 20 Hz 掉到 7 Hz）。
     COMMTIMEOUTS to = {};
-    to.ReadIntervalTimeout = 5;
-    to.ReadTotalTimeoutMultiplier = 1;
-    to.ReadTotalTimeoutConstant = 10;
+    to.ReadIntervalTimeout = MAXDWORD;
+    to.ReadTotalTimeoutMultiplier = 0;
+    to.ReadTotalTimeoutConstant = 0;
     SetCommTimeouts(h, &to);
     DCB dcb = {};
     dcb.DCBlength = sizeof(DCB);
