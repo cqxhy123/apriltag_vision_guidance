@@ -6,6 +6,7 @@
 #include "theme.h"
 
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QFont>
@@ -105,8 +106,8 @@ FlightView::FlightView(QWidget* parent)
 
     auto* heroRow = new QHBoxLayout;
     heroRow->setSpacing(14);
-    auto* normalRow = new QHBoxLayout;
-    normalRow->setSpacing(12);
+    auto* normalGrid = new QGridLayout;
+    normalGrid->setSpacing(12);
 
     for (const auto& def : channels) {
         if (!def.enabled) continue;
@@ -123,11 +124,12 @@ FlightView::FlightView(QWidget* parent)
             heroRow->addWidget(nc.widget, 1);
         } else {
             normals_.push_back(c);
-            normalRow->addWidget(nc.widget, 1);
+            const int index = static_cast<int>(normals_.size()) - 1;
+            normalGrid->addWidget(nc.widget, index / 3, index % 3);
         }
     }
     if (!heroes_.empty())  root->addLayout(heroRow);
-    if (!normals_.empty()) root->addLayout(normalRow);
+    if (!normals_.empty()) root->addLayout(normalGrid);
 
     root->addStretch(1);
 
@@ -159,7 +161,7 @@ bool FlightView::resolve(const FlightChannel& def, double& out) const
     // 制导输出：pid_valid 为真即显示（含视觉丢失回中期间，此时数值正在按速率归零）
     else if (def.key == "pid_roll") { if (snap_->pid_valid) { out = snap_->pid_roll_deg;  return true; } }
     else if (def.key == "pid_pitch"){ if (snap_->pid_valid) { out = snap_->pid_pitch_deg; return true; } }
-    else if (def.key == "pid_yaw")  { if (snap_->pid_valid) { out = snap_->pid_yaw_deg;   return true; } }
+    else if (def.key == "pid_yaw")  { if (snap_->pid_valid) { out = snap_->pid_yaw_rate_dps; return true; } }
     return false;
 }
 

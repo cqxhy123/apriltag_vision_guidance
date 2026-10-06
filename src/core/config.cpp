@@ -88,23 +88,34 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
         else if (key == "roi_margin") fc.roi_margin = v;
         else if (key == "roi_full_frame_interval") fc.roi_full_frame_interval = (int)v;
         else if (key == "vel_alpha")  fc.vel_alpha = v;
+        else if (key == "gate_enabled") fc.gate_enabled = (v != 0.0);
+        else if (key == "gate_slack_m") fc.gate_slack_m = v;
+        else if (key == "gate_k")       fc.gate_k = v;
+        else if (key == "reacquire_n")  fc.reacquire_n = (int)v;
+        else if (key == "joint_pnp_enabled")  fc.joint_pnp_enabled = (v != 0.0);
+        else if (key == "joint_solve_eps_px") fc.joint_solve_eps_px = v;
+        else if (key == "r_jump_max_deg")     fc.r_jump_max_deg = v;
         else if (key == "pose_feedback_enabled") fc.pose_feedback_enabled = (v != 0.0);
+        else if (key == "guidance_v3_enabled")   fc.guidance_v3_enabled = (v != 0.0);
+        else if (key == "guidance_v2_enabled")   fc.guidance_v2_enabled = (v != 0.0);
         else if (key == "pid_enabled")   fc.pid.enabled  = (v != 0.0);
         else if (key == "pid_standoff_m")fc.pid.standoff_m = v;
         else if (key == "pid_fade_deg_per_s") fc.pid.fade_deg_per_s = v;
         else if (key == "pid_vel_limit_mps")  fc.pid.vel_limit_mps = v;
+        else if (key == "pid_min_tags")       fc.pid.min_tags = (int)v;
         else if (key == "pid_roll_kp")   fc.pid.roll.kp  = v;
         else if (key == "pid_roll_ki")   fc.pid.roll.ki  = v;
         else if (key == "pid_roll_kd")   fc.pid.roll.kd  = v;
-        else if (key == "pid_roll_limit_deg")   fc.pid.roll.out_limit_deg = v;
+        else if (key == "pid_roll_limit_deg")   fc.pid.roll.out_limit = v;
         else if (key == "pid_pitch_kp")  fc.pid.pitch.kp = v;
         else if (key == "pid_pitch_ki")  fc.pid.pitch.ki = v;
         else if (key == "pid_pitch_kd")  fc.pid.pitch.kd = v;
-        else if (key == "pid_pitch_limit_deg")  fc.pid.pitch.out_limit_deg = v;
+        else if (key == "pid_pitch_limit_deg")  fc.pid.pitch.out_limit = v;
         else if (key == "pid_yaw_kp")    fc.pid.yaw.kp  = v;
         else if (key == "pid_yaw_ki")    fc.pid.yaw.ki  = v;
         else if (key == "pid_yaw_kd")    fc.pid.yaw.kd  = v;
-        else if (key == "pid_yaw_limit_deg")     fc.pid.yaw.out_limit_deg = v;
+        else if (key == "pid_yaw_rate_limit_dps" || key == "pid_yaw_limit_deg")
+            fc.pid.yaw.out_limit = v; // 后者兼容旧配置
         else cout << "[CONFIG] Unknown key: " << key << endl;
     }
     cout << "[CONFIG] Filter: alpha=" << fc.alpha_min << "~" << fc.alpha_max
@@ -113,19 +124,27 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
          << ", warmup=" << fc.warmup_n << ", max_rpe=" << fc.max_rpe
          << ", roi_margin=" << fc.roi_margin
          << ", roi_ff_int=" << fc.roi_full_frame_interval
+         << ", gate=" << (fc.gate_enabled ? "on" : "off")
+         << "(slack=" << fc.gate_slack_m << "m,k=" << fc.gate_k << ")"
+         << ", reacquire_n=" << fc.reacquire_n
+         << ", joint_pnp=" << (fc.joint_pnp_enabled ? "on" : "off")
+         << "(eps=" << fc.joint_solve_eps_px << "px,rjump=" << fc.r_jump_max_deg << "deg)"
      << endl;
     cout << "[CONFIG] PID: enabled=" << (fc.pid.enabled ? "on" : "off")
          << ", standoff=" << fc.pid.standoff_m << "m"
          << ", fade=" << fc.pid.fade_deg_per_s << "deg/s"
          << ", vel_limit=" << fc.pid.vel_limit_mps << "m/s"
+         << ", min_tags=" << fc.pid.min_tags
          << ", roll(kp=" << fc.pid.roll.kp << " ki=" << fc.pid.roll.ki
-         << " kd=" << fc.pid.roll.kd << " lim=" << fc.pid.roll.out_limit_deg << "deg)"
+         << " kd=" << fc.pid.roll.kd << " lim=" << fc.pid.roll.out_limit << "deg)"
          << ", pitch(kp=" << fc.pid.pitch.kp << " ki=" << fc.pid.pitch.ki
-         << " kd=" << fc.pid.pitch.kd << " lim=" << fc.pid.pitch.out_limit_deg << "deg)"
+         << " kd=" << fc.pid.pitch.kd << " lim=" << fc.pid.pitch.out_limit << "deg)"
          << ", yaw(kp=" << fc.pid.yaw.kp << " ki=" << fc.pid.yaw.ki
-         << " kd=" << fc.pid.yaw.kd << " lim=" << fc.pid.yaw.out_limit_deg << "deg)"
+         << " kd=" << fc.pid.yaw.kd << " lim=" << fc.pid.yaw.out_limit << "deg/s)"
      << endl;
     cout << "[CONFIG] PoseFeedback(定点量测帧): "
          << (fc.pose_feedback_enabled ? "on" : "off") << endl;
+    cout << "[CONFIG] 指令帧版本: " << (fc.guidance_v3_enabled ? "v3(0x05,持久会话)" : (fc.guidance_v2_enabled ? "v2(0x04,序号+时间戳)" : "v1(0x02)"))
+         << endl;
     return true;
 }

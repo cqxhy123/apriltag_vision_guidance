@@ -115,14 +115,26 @@ vector<TagPose> estimate_and_annotate_tags(
     const map<int, TagConfig>& tagConfigs,
     const Mat& K,
     const Mat& D,
-    double maxRpe)
+    double maxRpe,
+    vector<TagReject>* rejects)
 {
     vector<TagPose> poses;
     int nd = zarray_size(detections);
 
+    auto fill_corners = [](const apriltag_detection_t* d, float out[8]) {
+        for (int j = 0; j < 4; j++) {
+            out[2*j]   = (float)d->p[j][0];
+            out[2*j+1] = (float)d->p[j][1];
+        }
+    };
+
     for (int i = 0; i < nd; i++) {
         apriltag_detection_t* det;
         zarray_get(detections, i, &det);
+
+        // 精化放最前：未知/被拒标签也要记进日志，角点需与接受标签同一口径（亚像素）。
+        refine_tag_corners(gray, det);
+        double area = compute_tag_area(det);
 
         auto it = tagConfigs.find(det->id);
         if (it == tagConfigs.end()) {
@@ -131,16 +143,20 @@ vector<TagPose> estimate_and_annotate_tags(
                 line(displayFrame, Point((int)det->p[j][0], (int)det->p[j][1]),
                      Point((int)det->p[(j+1)%4][0], (int)det->p[(j+1)%4][1]),
                      Scalar(128,128,128), 1);
+            if (rejects) {
+                TagReject r;
+                r.id = det->id; r.area_px = area; r.reason = 1; r.has_pose = false;
+                fill_corners(det, r.corners);
+                rejects->push_back(r);
+            }
             continue;
         }
         const TagConfig& cfg = it->second;
 
-        refine_tag_corners(gray, det);
-        double area = compute_tag_area(det);
-
         TagPose tp;
         tp.id = det->id;
         tp.area_px = area;
+        fill_corners(det, tp.corners);
         if (!estimate_tag_pose_epnp(det, cfg.tag_size, K, D,
                 tp.T_tag_in_cam, tp.rvec, tp.tvec, &tp.R_tag_in_cam))
             continue;
@@ -156,6 +172,15 @@ vector<TagPose> estimate_and_annotate_tags(
             putText(displayFrame, cv::format("RPE:%.1f", rpe),
                 Point((int)det->c[0]-25, (int)det->c[1]+5),
                 FONT_HERSHEY_SIMPLEX, 0.35, Scalar(0, 0, 200), 1);
+            if (rejects) {
+                TagReject r;
+                r.id = det->id; r.area_px = area; r.rpe = rpe; r.reason = 2;
+                r.has_pose = true;
+                r.tvec = tp.tvec;
+                r.q = mat_to_quat(tp.R_tag_in_cam);
+                fill_corners(det, r.corners);
+                rejects->push_back(r);
+            }
             continue;
         }
 

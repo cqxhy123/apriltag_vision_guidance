@@ -7,11 +7,12 @@
 // Qt-free，只依赖 core。几何约定（竖直标签板，机体 FRD x前/y右/z下）：
 //   pitch 通道 ← (px − standoff_m)   保持离板距离 D
 //   roll  通道 ← py                  横向对中板中心
-//   yaw   通道 ← 平台相对偏航(°)      对齐机头（默认 Kp=0，标定后启用）
+//   yaw   通道 ← 平台相对偏航(°)      输出目标偏航角速率(°/s)，默认 Kp=0
 //   高度(pz)与油门不由本模块控制，故不在此输入。
 //
-// 每通道 D 项吃的是**实测相对速度**（即误差的时间导数），不是误差的有限差分：
-//   pitch 的导数是 vx = d(px)/dt，roll 的导数是 vy = d(py)/dt。
+// 每通道 D 项吃的是**平台相对平动速度的机体系分量**（由板系位置差分得到、
+// 纯平动、已剔除相机自身转动耦合），不是误差的有限差分：
+//   pitch 用 vx（前向），roll 用 vy（横向）。
 // 位置 → 姿态 → 横向加速度 → 位置 是双积分器，纯 P 闭它无阻尼、必然等幅振荡；
 // D 项是唯一让它收敛的东西。yaw 没有角速率估计来源，其 kd 无效（恒按 0 处理）。
 //
@@ -27,8 +28,8 @@ public:
     struct Input {
         double px = 0.0;             // 板中心相对机体 前 (m)
         double py = 0.0;             // 板中心相对机体 右 (m)
-        double vx = 0.0;             // 平台相对机体 前向速度 d(px)/dt (m/s)，pitch 的 D 源
-        double vy = 0.0;             // 平台相对机体 右向速度 d(py)/dt (m/s)，roll 的 D 源
+        double vx = 0.0;             // 平台相对机体 前向速度 (m/s)，pitch 的 D 源
+        double vy = 0.0;             // 平台相对机体 右向速度 (m/s)，roll 的 D 源
         double platform_yaw_deg = 0; // 平台相对机体偏航(°)，正对≈0
         double dt_s = 0.033;         // 两次更新间隔 (s)
         bool valid = false;          // 融合有效（非 Lost）
@@ -41,7 +42,7 @@ public:
         bool fading = false;         // 视觉丢失，正在按速率回中
         double roll_deg = 0.0;
         double pitch_deg = 0.0;
-        double yaw_deg = 0.0;
+        double yaw_rate_dps = 0.0;
     };
 
     void configure(const PidConfig& c);

@@ -9,9 +9,11 @@ real flight**.
 
 - Role: **auxiliary situational display** — operator's attention is on the
   aircraft/controller; this screen is glanced every few seconds.
-- Control: vision provides position+attitude → onboard PID → desired attitude →
-  lower MCU. The GUI is a **read-only monitor** during flight (start/stop
-  detection + serial reconnect are the only actions, top bar).
+- Control: PC vision closes the position loop and sends roll/pitch attitude
+  targets plus yaw-rate target; the flight controller keeps the high-rate
+  attitude loop. RC AUX1 grants authority and throttle always remains manual.
+  The GUI is a **read-only monitor** during flight (start/stop detection +
+  serial reconnect are the only actions, top bar).
 - Operator: the developer (but keep it self-evident, minimal jargon).
 - Data: **multiple continuous quantities**, to be redefined by the user later.
   The readout must therefore be **config-driven channels**, not hardcoded

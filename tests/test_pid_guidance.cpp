@@ -1,6 +1,9 @@
 #include "pid_guidance.h"
 #include "test_framework.h"
 
+#include <cmath>
+#include <limits>
+
 // ─── 视觉制导 PID 单元测试 ────────────────────────────────────────────────
 
 static PidConfig cfgWith(double rollKp)
@@ -11,8 +14,8 @@ static PidConfig cfgWith(double rollKp)
     c.roll.kp = rollKp;
     c.pitch.kp = rollKp;
     c.yaw.kp = 0.0;          // 偏航通道默认停用
-    c.roll.out_limit_deg = 30.0;
-    c.pitch.out_limit_deg = 30.0;
+    c.roll.out_limit = 30.0;
+    c.pitch.out_limit = 30.0;
     return c;
 }
 
@@ -33,7 +36,7 @@ TEST(pid_disabled_outputs_zero_and_resets)
     in.px = 5.0; in.py = 3.0;
     auto out = pid.update(in);
     CHECK(!out.enabled);
-    CHECK(out.roll_deg == 0.0 && out.pitch_deg == 0.0 && out.yaw_deg == 0.0);
+    CHECK(out.roll_deg == 0.0 && out.pitch_deg == 0.0 && out.yaw_rate_dps == 0.0);
 }
 
 TEST(pid_proportional_mapping)
@@ -46,7 +49,7 @@ TEST(pid_proportional_mapping)
     auto out = pid.update(in);
     CHECK(out.roll_deg == 1.0);        // 0.5 m × 2 deg/m
     CHECK(out.pitch_deg == 1.0);
-    CHECK(out.yaw_deg == 0.0);         // kp=0
+    CHECK(out.yaw_rate_dps == 0.0);    // kp=0
     CHECK(out.enabled);
     CHECK(out.valid);
     CHECK(!out.fading);
@@ -73,7 +76,20 @@ TEST(pid_clamps_output_limit)
     PidGuidance::Input in = sample();
     in.py = 1.0;
     auto out = pid.update(in);
-    CHECK(out.roll_deg == 30.0);       // out_limit_deg
+    CHECK(out.roll_deg == 30.0);       // out_limit
+}
+
+TEST(pid_yaw_output_is_rate_and_obeys_its_limit)
+{
+    PidConfig c = cfgWith(0.0);
+    c.yaw.kp = 2.0;              // 15° 视觉航向误差 -> 30°/s，随后被限幅
+    c.yaw.out_limit = 20.0;
+    PidGuidance pid;
+    pid.configure(c);
+    PidGuidance::Input in = sample();
+    in.platform_yaw_deg = 15.0;
+    auto out = pid.update(in);
+    CHECK(out.yaw_rate_dps == 20.0);
 }
 
 // D 项吃实测速度：out = kp·e + kd·ė，其中 ė = vy。
@@ -109,7 +125,7 @@ TEST(pid_loss_fades_to_zero_at_configured_rate)
 {
     PidConfig c = cfgWith(40.0);       // py=0.5 → 20°
     c.fade_deg_per_s = 30.0;
-    c.roll.out_limit_deg = 45.0;
+    c.roll.out_limit = 45.0;
 
     PidGuidance pid;
     pid.configure(c);
@@ -142,7 +158,7 @@ TEST(pid_configure_keeps_last_output_no_step)
 {
     PidConfig c = cfgWith(40.0);
     c.fade_deg_per_s = 30.0;
-    c.roll.out_limit_deg = 45.0;
+    c.roll.out_limit = 45.0;
 
     PidGuidance pid;
     pid.configure(c);
@@ -165,7 +181,7 @@ TEST(pid_predicted_frames_skip_integration)
     c.enabled = true;
     c.standoff_m = 1.5;
     c.roll.kp = 0.0; c.roll.kd = 0.0; c.roll.ki = 1.0;
-    c.roll.out_limit_deg = 30.0;
+    c.roll.out_limit = 30.0;
 
     PidGuidance pid;
     pid.configure(c);
@@ -198,4 +214,71 @@ TEST(pid_lost_resets_no_integral_windup)
     in.valid = true;
     auto out2 = pid.update(in);
     CHECK(out2.roll_deg > 1.0 && out2.roll_deg < 1.02);
+}
+
+// ─── 非有限输入（串口是系统边界）────────────────────────────────────────────
+// NaN 会让 channel() 里的限幅比较全部失效（NaN > lim 恒为假），一旦写进积分器
+// 就永远是 NaN（只有 configure() 才清），再被 packAngle 的 lround 变成垃圾定值
+// → 下发出去是满偏指令，比丢帧更坏。故非有限输入必须整体按视觉丢失处理。
+TEST(pid_non_finite_input_fades_and_does_not_poison_integrator)
+{
+    PidConfig c = cfgWith(40.0);
+    c.fade_deg_per_s = 30.0;
+    c.roll.ki = 1.0;                   // 有积分才谈得上被污染
+    c.roll.out_limit = 45.0;
+
+    PidGuidance pid;
+    pid.configure(c);
+
+    PidGuidance::Input in = sample();
+    in.dt_s = 0.1;
+    in.px = 1.5;                       // pitch 误差 0
+    in.py = 0.5;
+    CHECK_NEAR(pid.update(in).roll_deg, 20.05, 1e-9);   // 40·0.5 + 1·(0.5·0.1)
+
+    in.py = std::numeric_limits<double>::quiet_NaN();
+    auto bad = pid.update(in);
+    CHECK(bad.fading);                 // 与丢失同等对待
+    CHECK(bad.valid);                  // 回中帧仍是权威指令
+    CHECK(std::isfinite(bad.roll_deg));
+    CHECK(std::isfinite(bad.pitch_deg));
+    CHECK_NEAR(bad.roll_deg, 17.05, 1e-9);   // 从 20.05 按 30°/s 回中，不是 NaN
+
+    // 恢复后必须干净起步（积分已被回中分支清零），证明 NaN 没有留在积分器里
+    in.py = 0.5;
+    auto rec = pid.update(in);
+    CHECK(std::isfinite(rec.roll_deg));
+    CHECK_NEAR(rec.roll_deg, 20.05, 1e-9);
+}
+
+// 五个输入字段任意一个非有限都要被挡住（漏一个就是同一条中毒路径）。
+TEST(pid_any_non_finite_input_field_is_treated_as_loss)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (int which = 0; which < 5; ++which) {
+        PidConfig c = cfgWith(40.0);
+        c.fade_deg_per_s = 30.0;
+        c.roll.out_limit = 45.0;
+
+        PidGuidance pid;
+        pid.configure(c);
+
+        PidGuidance::Input in = sample();
+        in.dt_s = 0.1;
+        in.px = 1.5; in.py = 0.5;
+        in.vx = 0.0; in.vy = 0.0;
+        in.platform_yaw_deg = 0.0;
+        CHECK_NEAR(pid.update(in).roll_deg, 20.0, 1e-9);
+
+        if (which == 0) in.px = nan;
+        if (which == 1) in.py = nan;
+        if (which == 2) in.vx = nan;
+        if (which == 3) in.vy = nan;
+        if (which == 4) in.platform_yaw_deg = nan;
+
+        auto out = pid.update(in);
+        CHECK(out.fading);
+        CHECK(std::isfinite(out.roll_deg) && std::isfinite(out.pitch_deg));
+        CHECK(out.roll_deg < 20.0);    // 从 20 开始回中（未被 NaN 破坏）
+    }
 }

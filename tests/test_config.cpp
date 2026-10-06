@@ -77,6 +77,15 @@ TEST(read_filter_config_all_keys)
         "max_rpe = 3.0\n"
         "roi_margin = 0.3\n"
         "roi_full_frame_interval = 30\n"
+        "gate_enabled = 0\n"
+        "gate_slack_m = 0.8\n"
+        "gate_k = 2.5\n"
+        "reacquire_n = 5\n"
+        "joint_pnp_enabled = 0\n"
+        "joint_solve_eps_px = 0.7\n"
+        "r_jump_max_deg = 40.0\n"
+        "guidance_v2_enabled = 0\n"
+        "guidance_v3_enabled = 0\n"
         "unknown_key = 42   # ignored\n"
         "# comment\n");
 
@@ -91,6 +100,15 @@ TEST(read_filter_config_all_keys)
     CHECK_NEAR(fc.max_rpe, 3.0, 1e-9);
     CHECK_NEAR(fc.roi_margin, 0.3, 1e-9);
     CHECK(fc.roi_full_frame_interval == 30);
+    CHECK(!fc.gate_enabled);
+    CHECK_NEAR(fc.gate_slack_m, 0.8, 1e-9);
+    CHECK_NEAR(fc.gate_k, 2.5, 1e-9);
+    CHECK(fc.reacquire_n == 5);
+    CHECK(!fc.joint_pnp_enabled);
+    CHECK_NEAR(fc.joint_solve_eps_px, 0.7, 1e-9);
+    CHECK_NEAR(fc.r_jump_max_deg, 40.0, 1e-9);
+    CHECK(!fc.guidance_v2_enabled);
+    CHECK(!fc.guidance_v3_enabled);
 
     removeTempFile(path);
 }
@@ -120,6 +138,7 @@ TEST(read_filter_config_pid_keys)
         "pid_standoff_m = 2.25\n"
         "pid_fade_deg_per_s = 45.0\n"
         "pid_vel_limit_mps = 1.5\n"
+        "pid_min_tags = 4\n"
         "pid_roll_kp = 4.0\n"
         "pid_roll_ki = 0.1\n"
         "pid_roll_kd = 1.25\n"
@@ -131,7 +150,7 @@ TEST(read_filter_config_pid_keys)
         "pid_yaw_kp = 0.5\n"
         "pid_yaw_ki = 0.0\n"
         "pid_yaw_kd = 0.0\n"
-        "pid_yaw_limit_deg = 15.0\n");
+        "pid_yaw_rate_limit_dps = 15.0\n");
 
     FilterConfig fc;
     CHECK(read_filter_config(path, fc));
@@ -139,16 +158,17 @@ TEST(read_filter_config_pid_keys)
     CHECK_NEAR(fc.pid.standoff_m, 2.25, 1e-9);
     CHECK_NEAR(fc.pid.fade_deg_per_s, 45.0, 1e-9);
     CHECK_NEAR(fc.pid.vel_limit_mps, 1.5, 1e-9);
+    CHECK(fc.pid.min_tags == 4);
     CHECK_NEAR(fc.pid.roll.kp, 4.0, 1e-9);
     CHECK_NEAR(fc.pid.roll.ki, 0.1, 1e-9);
     CHECK_NEAR(fc.pid.roll.kd, 1.25, 1e-9);
-    CHECK_NEAR(fc.pid.roll.out_limit_deg, 20.0, 1e-9);
+    CHECK_NEAR(fc.pid.roll.out_limit, 20.0, 1e-9);
     CHECK_NEAR(fc.pid.pitch.kp, 3.0, 1e-9);
     CHECK_NEAR(fc.pid.pitch.ki, 0.2, 1e-9);
     CHECK_NEAR(fc.pid.pitch.kd, 0.75, 1e-9);
-    CHECK_NEAR(fc.pid.pitch.out_limit_deg, 25.0, 1e-9);
+    CHECK_NEAR(fc.pid.pitch.out_limit, 25.0, 1e-9);
     CHECK_NEAR(fc.pid.yaw.kp, 0.5, 1e-9);
-    CHECK_NEAR(fc.pid.yaw.out_limit_deg, 15.0, 1e-9);
+    CHECK_NEAR(fc.pid.yaw.out_limit, 15.0, 1e-9);
 
     removeTempFile(path);
 }
@@ -162,6 +182,7 @@ TEST(read_filter_config_ignores_removed_deadband_key)
     CHECK(read_filter_config(path, fc));
     CHECK(fc.pid.enabled == false);              // 未被其它键意外打开
     CHECK_NEAR(fc.pid.standoff_m, 1.5, 1e-9);    // 仍是 types.h 的默认
+    CHECK(fc.pid.min_tags == 3);                 // 制导闸门默认值（types.h）
     removeTempFile(path);
 }
 

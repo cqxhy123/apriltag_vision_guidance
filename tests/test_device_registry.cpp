@@ -85,7 +85,7 @@ TEST(device_registry_save_roundtrip)
 {
     const std::string p = tmpPath("dev_rt.txt");
     std::vector<CalibDevice> in;
-    in.push_back({"computer_front", "笔记本 前置", 0, 640, 480});
+    in.push_back({"computer_front", "笔记本 \"前置\"", 0, 640, 480});
     in.push_back({"project_wireless", "", 1, 1280, 720});
     CHECK(save_devices_file(p, in));
 

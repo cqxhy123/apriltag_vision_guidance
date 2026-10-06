@@ -41,6 +41,7 @@ double compute_reprojection_error(
 /// @param tagConfigs  Known tag layout (ID → config)
 /// @param K, D        Camera intrinsics
 /// @param maxRpe      Reprojection error threshold (pixels); tags above this are rejected
+/// @param rejects     Optional out-param: unknown-ID / RPE-rejected tags (for logging only)
 /// @return            Valid TagPose results (RPE within threshold, pose solved)
 std::vector<TagPose> estimate_and_annotate_tags(
     zarray_t* detections,
@@ -49,4 +50,5 @@ std::vector<TagPose> estimate_and_annotate_tags(
     const std::map<int, TagConfig>& tagConfigs,
     const cv::Mat& K,
     const cv::Mat& D,
-    double maxRpe);
+    double maxRpe,
+    std::vector<TagReject>* rejects = nullptr);

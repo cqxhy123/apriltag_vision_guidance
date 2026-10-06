@@ -19,7 +19,6 @@ class QStackedWidget;
 class QVBoxLayout;
 class Pose3DWidget;
 class VideoWidget;
-class FlightView;
 class SerialPanel;
 class MonitorPage;
 class SettingsWidget;
@@ -28,8 +27,7 @@ class SettingsWidget;
 // Two pages behind a top QStackedWidget (modeStack_):
 //   index 0 = Debug view  — left rail [参数|串口] + tool pages +
 //             always-visible bottom PIP strip (live camera + 3D)
-//   index 1 = Flight view — left rail [实时监控|数据显示] + pages:
-//             monitor (big 3D + camera PiP overlay) | data (cards + serial)
+//   index 1 = Flight view — full-width real-time monitor
 // The shared System Bar (LIVE/FPS/CAM/LAT/TX/serial + Start/Stop + mode
 // toggle) sits above both; the QStatusBar is debug-only.
 // 标定不在这里：它只在「开始 → 设备选择器 → 新建设备/重新标定」链里由
@@ -70,7 +68,6 @@ private:
     void applyStatusTier(QLabel* label, const QString& base, const QString& tier);
     void setFlightMode(bool flight);
     void setDebugView(int index);          // 0=参数 1=串口
-    void setFlightView(int index);         // 0=实时监控 1=数据显示
     void applySettingsValues();            // embedded settings -> members (+hot update)
     void refreshSettingsWidget();          // members -> embedded settings UI
     void renderSerialState(const DetectionStatus& status);   // sysbar serial tri-state
@@ -81,7 +78,6 @@ private:
     QStackedWidget* modeStack_ = nullptr;
     QStackedWidget* debugStack_ = nullptr;  // inside the Debug page: 参数|串口
     QPushButton*    railView_[2] = {nullptr, nullptr};       // debug rail buttons
-    FlightView*     flightView_ = nullptr;   // target-data cards (飞行·数据显示 left)
     bool            flightMode_ = false;
 
     // Debug main views (bottom PIP strip: live camera + 3D under the tool pages)
@@ -90,13 +86,10 @@ private:
     SettingsWidget* settingsWiz_ = nullptr;
     SerialPanel* serialPanel_ = nullptr;   // 串口 tool page
 
-    // Flight pages (rail 实时监控/数据显示 + stack)
-    QStackedWidget* flightStack_ = nullptr;
-    QPushButton*    flightRail_[2] = {nullptr, nullptr};
+    // Full-width flight monitor
     MonitorPage*    flightMonitor_ = nullptr;
     Pose3DWidget*   flightPose3D_ = nullptr;  // == flightMonitor_->pose()
     VideoWidget*    flightCamPiP_ = nullptr;  // == flightMonitor_->pip()
-    SerialPanel*    flightSerialPanel_ = nullptr;
 
     // System bar labels
     QLabel* sysLiveLabel_ = nullptr;
@@ -131,10 +124,10 @@ private:
     int     detectThreads_  = 2;
     int     detectEdges_    = 1;     // 0=OFF, 1=ON
     QString serialPort_     = "auto";
-    int     serialBaud_     = 57600;
+    int     serialBaud_     = 115200;
 
     // Mode toggles (mirrored in menu) — refs kept so loadSettings can restore check state
-    bool enableSerial_ = false;   // 串口总开关（唯一入口=参数页「启用串口」；不持久化）
+    bool enableSerial_ = false;   // 飞控下行开关（唯一入口=参数页「启用飞控下行」；不持久化）
     bool enableCsv_    = true;    // 不持久化 — 每次启动默认开启，会话内关闭只影响本次
     QAction* csvToggleAction_    = nullptr;
 

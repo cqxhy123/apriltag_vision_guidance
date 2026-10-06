@@ -26,9 +26,10 @@ struct DetectionSnapshot {
     bool   fused_valid = false;
     bool   fused_predicted = false;
 
-    // 制导输出的目标姿态角。pid_valid = 本帧 PID 真的跑过（总开关打开且已介入）；
+    // 制导输出：roll/pitch 为目标姿态角，yaw 为目标角速率。pid_valid = 本帧 PID
+    // 真的跑过（总开关打开且已介入）；
     // 视觉丢失回中期间也为真 —— 那时数值正在按速率归零，看到它才知道指令在动。
-    double pid_roll_deg = 0.0, pid_pitch_deg = 0.0, pid_yaw_deg = 0.0;
+    double pid_roll_deg = 0.0, pid_pitch_deg = 0.0, pid_yaw_rate_dps = 0.0;
     bool   pid_valid = false;
 
     std::vector<TagSnapshot> tags;

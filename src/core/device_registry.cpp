@@ -1,11 +1,16 @@
 #include "device_registry.h"
 
 #include <cctype>
+#include <atomic>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace std;
 
@@ -51,8 +56,13 @@ static void tokenizeLine(const string& line, vector<pair<string,string>>& out)
         while (i < n) {
             const char c = line[i];
             if (c == '"') {
-                inQuote = !inQuote;              // 不把引号写入 token
-                i++;
+                if (inQuote && i + 1 < n && line[i + 1] == '"') {
+                    token += '"';                 // 双引号转义为一个字面引号
+                    i += 2;
+                } else {
+                    inQuote = !inQuote;          // 包围引号不写入 token
+                    i++;
+                }
             } else if (isspace((unsigned char)c) && !inQuote) {
                 break;                           // 引号外空白结束 token
             } else {
@@ -143,12 +153,25 @@ vector<CalibDevice> load_devices_file(const string& path)
 static string quoteValue(const string& v)
 {
     if (v.find_first_of(" \t#=\"") == string::npos) return v;
-    return "\"" + v + "\"";
+    string escaped = "\"";
+    for (const char c : v) {
+        escaped += c;
+        if (c == '"') escaped += '"';
+    }
+    return escaped + '"';
 }
 
 bool save_devices_file(const string& path, const vector<CalibDevice>& devices)
 {
-    ofstream f(path);
+    // 先写同目录临时文件，再替换正式表。写入中断时保留旧登记表。
+    static std::atomic<unsigned long> serial{0};
+#ifdef _WIN32
+    const string temp = path + ".tmp." + to_string(GetCurrentProcessId())
+        + "." + to_string(serial.fetch_add(1));
+#else
+    const string temp = path + ".tmp." + to_string(serial.fetch_add(1));
+#endif
+    ofstream f(temp);
     if (!f.is_open()) return false;
 
     f << "# AprilTag 设备登记表（运行期生成，可手编）。每行一台设备：\n"
@@ -163,5 +186,24 @@ bool save_devices_file(const string& path, const vector<CalibDevice>& devices)
             f << " note=" << quoteValue(d.note);
         f << "\n";
     }
-    return true;
+    const bool written = f.good();
+    f.close();
+    if (!written || !f.good()) {
+        std::error_code ec;
+        std::filesystem::remove(temp, ec);
+        return false;
+    }
+#ifdef _WIN32
+    const bool replaced = MoveFileExA(temp.c_str(), path.c_str(),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    const bool replaced = !ec;
+#endif
+    if (!replaced) {
+        std::error_code ec;
+        std::filesystem::remove(temp, ec);
+    }
+    return replaced;
 }

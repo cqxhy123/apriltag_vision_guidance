@@ -2,73 +2,49 @@
 
 #include "types.h"
 #include <fstream>
-#include <iomanip>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
 #include <deque>
 #include <atomic>
 #include <chrono>
+#include <string>
 
+// 异步按行写盘。行内容由调用方格式化（format_frame_row / format_tag_row），
+// 本类只负责在独立线程里把行写进文件、限队、定期 flush —— 检测线程永不阻塞在磁盘上。
 class CsvLogger {
     std::ofstream fs_;
     std::thread writer_thr_;
     std::mutex mtx_;
     std::condition_variable cv_;
-    std::deque<PoseData> pending_;
+    std::deque<std::string> pending_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> failed_{false};
 
-    // A slow disk (full drive / USB drive / AV scan) previously let pending_
-    // grow without bound until the process ran out of memory. Cap the queue
-    // and drop the oldest rows when the writer can't keep up. Also flush at
-    // least once per second so a crash loses at most ~1s of data instead of
-    // the whole std::ofstream buffer.
-    static constexpr size_t kMaxPending      = 4096;  // ~1 MB at ~250 B/row
+    // 磁盘慢（满盘/USB/杀软扫描）时队列会无界增长直到 OOM。限队并丢最旧的，
+    // 保证检测照跑。至少每秒 flush 一次，崩溃最多丢 ~1s。
+    static constexpr size_t kMaxPending      = 8192;   // ~2 MB at ~50 列/行
     static constexpr size_t kDropWarnEvery   = 1024;
     static constexpr int    kFlushIntervalMs = 1000;
 
     int64_t dropped_ = 0;
 
-    void writer_loop() {
-        std::deque<PoseData> batch;
-        auto last_flush = std::chrono::steady_clock::now();
-        for (;;) {
-            {
-                std::unique_lock<std::mutex> lk(mtx_);
-                cv_.wait_for(lk, std::chrono::milliseconds(kFlushIntervalMs), [this] {
-                    return !pending_.empty() || !running_.load(std::memory_order_relaxed);
-                });
-                if (pending_.empty() && !running_.load(std::memory_order_relaxed))
-                    break;
-                batch.swap(pending_);
-            }
-            for (const auto& pd : batch) write_one(pd);
-            batch.clear();
-            auto now = std::chrono::steady_clock::now();
-            if (now - last_flush >= std::chrono::milliseconds(kFlushIntervalMs)) {
-                fs_.flush();
-                last_flush = now;
-            }
-        }
-    }
-
-    void write_one(const PoseData& pd) {
-        fs_ << std::fixed << std::setprecision(6);
-        fs_ << pd.timestamp_ms << "," << pd.frame_id << "," << pd.tag_id << ","
-            << pd.t[0] << "," << pd.t[1] << "," << pd.t[2] << ","
-            << pd.q[0] << "," << pd.q[1] << "," << pd.q[2] << "," << pd.q[3] << ","
-            << pd.euler_deg[0] << "," << pd.euler_deg[1] << "," << pd.euler_deg[2] << "," << pd.area_px << ","
-            << pd.fused_t[0] << "," << pd.fused_t[1] << "," << pd.fused_t[2] << ","
-            << pd.fused_q[0] << "," << pd.fused_q[1] << "," << pd.fused_q[2] << "," << pd.fused_q[3] << ","
-            << pd.fused_euler_deg[0] << "," << pd.fused_euler_deg[1] << "," << pd.fused_euler_deg[2] << ","
-            << pd.total_tags << "," << pd.total_area << "," << pd.fused_distance << ","
-            << pd.fused_vel_mps[0] << "," << pd.fused_vel_mps[1] << "," << pd.fused_vel_mps[2] << ","
-            << pd.pid_target_deg[0] << "," << pd.pid_target_deg[1] << "," << pd.pid_target_deg[2] << "\n";
-    }
+    void writer_loop();
+    void write_one(const std::string& line) { fs_ << line << '\n'; }
 
 public:
-    bool open(const std::string& path);
+    bool open(const std::string& path, const std::string& header);
     void close();
-    void write(const PoseData& pd);
+    void write(std::string line);
+    bool failed() const { return failed_.load(std::memory_order_acquire); }
     ~CsvLogger();
 };
+
+// 行格式化（与文件解耦，可单测）。产生不含换行的单行 CSV。
+// 缺失值写空字段（不是 0）—— 区分「无数据」与「数值为 0」。
+std::string format_frame_row(const FrameLog& f);
+std::string format_tag_row(const TagLog& t);
+
+// 两张表的表头（列序必须与对应 format_* 一致）。
+const char* frame_csv_header();
+const char* tag_csv_header();

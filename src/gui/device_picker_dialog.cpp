@@ -18,12 +18,14 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSpinBox>
 #include <QVariant>
 #include <QVBoxLayout>
 
 #include <opencv2/opencv.hpp>
 #include <filesystem>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -335,7 +337,11 @@ void DevicePickerDialog::onNewDevice()
         nd.width = wSpin->value();
         nd.height = hSpin->value();
         devs_.push_back(nd);
-        device_store::save(devs_);
+        if (!device_store::save(devs_)) {
+            devs_.pop_back();
+            QMessageBox::critical(&frm, "保存失败", "无法写入设备登记表，请检查程序目录的写入权限。");
+            return;
+        }
 
         // 引导立即标定；取消/失败 → 保留登记、ready=false
         CalibrationDialog cal(QString::fromStdString(key), &frm);
@@ -444,11 +450,56 @@ void DevicePickerDialog::onImport()
         nd.camera = camIdx;
         nd.width = wSpin->value();
         nd.height = hSpin->value();
+        const QString destination = QString::fromStdString(calFileFor(stem));
+        const bool needsCopy = QFileInfo(path).canonicalFilePath()
+            != QFileInfo(destination).canonicalFilePath();
+        QByteArray previousCalibration;
+        const bool hadPrevious = QFileInfo::exists(destination);
+        auto writeCalibration = [&](const QByteArray& bytes) {
+            QSaveFile out(destination);
+            if (!out.open(QIODevice::WriteOnly)) return false;
+            return out.write(bytes) == bytes.size() && out.commit();
+        };
+        if (needsCopy) {
+            if (hadPrevious) {
+                QFile oldFile(destination);
+                if (!oldFile.open(QIODevice::ReadOnly)) {
+                    QMessageBox::critical(&frm, "导入失败", "无法备份现有标定文件，导入已取消。");
+                    return;
+                }
+                previousCalibration = oldFile.readAll();
+                if (oldFile.error() != QFileDevice::NoError) {
+                    QMessageBox::critical(&frm, "导入失败", "读取现有标定文件失败，导入已取消。");
+                    return;
+                }
+            }
+            QFile source(path);
+            if (!source.open(QIODevice::ReadOnly)) {
+                QMessageBox::critical(&frm, "导入失败", "无法读取所选标定文件。");
+                return;
+            }
+            const QByteArray bytes = source.readAll();
+            if (source.error() != QFileDevice::NoError || bytes.isEmpty()
+                || !writeCalibration(bytes)) {
+                QMessageBox::critical(&frm, "导入失败", "无法将标定文件复制到程序的 calibration 目录。");
+                return;
+            }
+        }
+        const auto previous = devs_;
         bool found = false;
         for (auto& d : devs_)
             if (d.key == stem) { d = nd; found = true; break; }
         if (!found) devs_.push_back(nd);
-        device_store::save(devs_);
+        if (!device_store::save(devs_)) {
+            devs_ = previous;
+            const bool restored = !needsCopy || (hadPrevious
+                ? writeCalibration(previousCalibration) : QFile::remove(destination));
+            QMessageBox::critical(&frm, "保存失败", restored
+                ? "无法写入设备登记表，导入已回退。请检查程序目录的写入权限。"
+                : "无法写入设备登记表，且标定文件回退失败；请检查 calibration 目录。"
+            );
+            return;
+        }
         ready = true;
         frm.accept();
     });
@@ -478,14 +529,21 @@ void DevicePickerDialog::onRemove()
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (ans != QMessageBox::Yes) return;
 
+    bool deleteCalib = false;
     if (QFileInfo::exists(file)) {
         auto del = QMessageBox::question(this, "删除标定文件",
             QString("是否同时删除标定文件\n%1 ?").arg(file),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-        if (del == QMessageBox::Yes)
-            QFile::remove(file);
+        deleteCalib = del == QMessageBox::Yes;
     }
-    devs_.erase(devs_.begin() + i);
-    device_store::save(devs_);
+    auto updated = devs_;
+    updated.erase(updated.begin() + i);
+    if (!device_store::save(updated)) {
+        QMessageBox::critical(this, "保存失败", "无法更新设备登记表，设备未移除。");
+        return;
+    }
+    devs_ = std::move(updated);
+    if (deleteCalib && !QFile::remove(file))
+        QMessageBox::warning(this, "删除失败", QString("设备登记已移除，但标定文件未能删除：\n%1").arg(file));
     reloadAndRebuild();
 }

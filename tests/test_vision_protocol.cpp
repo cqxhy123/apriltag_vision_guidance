@@ -17,7 +17,7 @@ TEST(crc16_ccitt_check_vector)
 TEST(pack_target_frame_layout)
 {
     AttitudeTarget t;
-    t.roll_deg = 12.34f; t.pitch_deg = -5.0f; t.yaw_cmd_deg = 0.0f;
+    t.roll_deg = 12.34f; t.pitch_deg = -5.0f; t.yaw_rate_dps = 0.0f;
     t.usable = true; t.predicted = false;
 
     uint8_t buf[GUIDANCE_FRAME_LEN];
@@ -46,14 +46,79 @@ TEST(pack_target_frame_layout)
 TEST(pack_target_frame_predicted_clamp)
 {
     AttitudeTarget t;
-    t.roll_deg = 999.f; t.pitch_deg = -999.f; t.yaw_cmd_deg = 0.3f;
+    t.roll_deg = 999.f; t.pitch_deg = -999.f; t.yaw_rate_dps = 0.3f;
     t.usable = false; t.predicted = true;
     uint8_t buf[GUIDANCE_FRAME_LEN];
     pack_target_frame(buf, t);
-    int16_t r = 0, p = 0; memcpy(&r, buf + 4, 2); memcpy(&p, buf + 6, 2);
+    int16_t r = 0, p = 0, y = 1;
+    memcpy(&r, buf + 4, 2); memcpy(&p, buf + 6, 2); memcpy(&y, buf + 8, 2);
     CHECK(r == 32767);            // clamp
     CHECK(p == -32768);
+    CHECK(y == 0);                // v1 yaw 历史语义不明确，兼容帧固定写 0
     CHECK(buf[10] == 0x02);       // flags: only bit1 predicted
+}
+
+// 串口是系统边界：NaN/Inf 传给 std::lround 是 UB，不能原样下发。
+TEST(pack_target_frame_sanitizes_non_finite)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    AttitudeTarget t;
+    t.roll_deg = nan; t.pitch_deg = inf; t.yaw_rate_dps = -inf;
+    t.usable = true;
+    uint8_t buf[GUIDANCE_FRAME_LEN];
+    pack_target_frame(buf, t);
+    int16_t r = 0, p = 0, y = 0;
+    memcpy(&r, buf + 4, 2); memcpy(&p, buf + 6, 2); memcpy(&y, buf + 8, 2);
+    CHECK(r == 0);                // 洗成 0，而不是 UB 后的垃圾值
+    CHECK(p == 0);
+    CHECK(y == 0);
+    CHECK(buf[10] == 0x01);       // flags 不受影响
+}
+
+// ─── MSG_GUIDANCE_TARGET_V2（带序号+时间戳的指令帧，21B）──────────────────
+
+TEST(pack_target_frame_v2_layout)
+{
+    AttitudeTarget t;
+    t.roll_deg = 5.0f; t.pitch_deg = -2.5f; t.yaw_rate_dps = 12.5f;
+    t.usable = true; t.predicted = false; t.fading = true;
+    t.seq = 0xBEEF; t.timestamp_ms = 0x0BADF00Du;
+
+    uint8_t buf[GUIDANCE_V2_FRAME_LEN];
+    pack_target_frame_v2(buf, t);
+
+    CHECK(GUIDANCE_V2_FRAME_LEN == GUIDANCE_V2_PAYLOAD_LEN + 6);   // 21 == 15 + 6
+    CHECK(buf[0] == 0xAA && buf[1] == 0x55);
+    CHECK(buf[2] == GUIDANCE_V2_MSG_ID);          // 0x04
+    CHECK(buf[3] == GUIDANCE_V2_PAYLOAD_LEN);     // 15
+
+    uint16_t seq = 0; memcpy(&seq, buf + 4, 2);
+    CHECK(seq == 0xBEEF);
+    uint32_t ts = 0; memcpy(&ts, buf + 6, 4);
+    CHECK(ts == 0x0BADF00Du);
+    uint16_t ttl = 0; memcpy(&ttl, buf + 10, 2);
+    CHECK(ttl == GUIDANCE_TTL_MS);
+
+    int16_t r = 0, p = 0, y = 0;
+    memcpy(&r, buf + 12, 2); memcpy(&p, buf + 14, 2); memcpy(&y, buf + 16, 2);
+    CHECK(r == 500);              // 5.00° ×100
+    CHECK(p == -250);             // -2.50° ×100
+    CHECK(y == 1250);             // 12.50 °/s ×100
+    CHECK(buf[18] == 0x05);       // flags: bit0 可用 + bit2 回中
+
+    // CRC 覆盖 msg_id..flags（偏移 2 起 17 字节）
+    uint16_t expect = crc16_ccitt(buf + 2, GUIDANCE_V2_PAYLOAD_LEN + 2);
+    uint16_t stored = 0; memcpy(&stored, buf + 19, 2);
+    CHECK(stored == expect);
+}
+
+// v2 与 v1 必须靠 msg_id/长度区分：飞控按 id 分派、按长度门放行；相同长度会让
+// 旧的精确长度校验放错帧进来。
+TEST(pack_target_frame_v2_distinct_from_v1)
+{
+    CHECK(GUIDANCE_V2_MSG_ID != GUIDANCE_MSG_ID);
+    CHECK(GUIDANCE_V2_PAYLOAD_LEN != GUIDANCE_PAYLOAD_LEN);
 }
 
 // ─── MSG_POSE_FEEDBACK（定点量测帧，30B）────────────────────────────────
@@ -142,4 +207,25 @@ TEST(pack_pose_frame_quality_passthrough)
     CHECK(buf[24] == 0);
     CHECK(buf[25] == 255);
     CHECK(buf[26] == 3);
+}
+
+TEST(pack_target_frame_v3_session_layout_and_remaining_ttl) {
+    AttitudeTarget t;
+    t.session_id = 0x0102030405060708ULL; t.seq = 65535;
+    t.timestamp_ms = 42; t.roll_deg = -1.25f; t.pitch_deg = 2.5f;
+    t.yaw_rate_dps = -7.5f;
+    t.usable = true; t.fading = true;
+    uint8_t wire[GUIDANCE_V3_FRAME_LEN];
+    pack_target_frame_v3(wire, t, 50);
+    CHECK(wire[0] == 0xAA && wire[1] == 0x55);
+    CHECK(wire[2] == 0x05 && wire[3] == 23);
+    uint64_t session; uint16_t seq, ttl, crc; int16_t roll, pitch, yawRate;
+    memcpy(&session, wire + 4, 8); memcpy(&seq, wire + 12, 2);
+    memcpy(&ttl, wire + 18, 2); memcpy(&roll, wire + 20, 2);
+    memcpy(&pitch, wire + 22, 2); memcpy(&yawRate, wire + 24, 2);
+    memcpy(&crc, wire + 27, 2);
+    CHECK(session == t.session_id && seq == 65535);
+    CHECK(ttl == 50 && roll == -125 && pitch == 250 && yawRate == -750);
+    CHECK(wire[26] == 5);
+    CHECK(crc == crc16_ccitt(wire + 2, 25));
 }

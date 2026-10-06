@@ -49,7 +49,7 @@ struct DetectionConfig
     std::string csvOutputPath;
 
     std::string serialPort = "auto";
-    int serialBaud = 57600;
+    int serialBaud = 115200;
     bool enableSerial = false;     // safety: default no TX
     bool enableCsv    = true;      // record CSV log
 
@@ -86,7 +86,7 @@ struct DetectionStatus
     int  serialRetryAttempt = 0;
     bool serialRetrying = false;
     // **本次运行**是否启用串口（= worker 启动时的快照；False 时 LinkIdle）。
-    // 「启用串口」（参数页）只在 idle 时可改、且运行中锁定，故这个快照与 GUI 侧
+    // 「启用飞控下行」（参数页）只在 idle 时可改、且运行中锁定，故这个快照与 GUI 侧
     // 不会在运行中不一致 —— 保留它只为让状态栏按"实际生效的"显示。
     bool serialEnabled = false;
 
@@ -141,6 +141,7 @@ signals:
 private:
     void processNextFrame();
     void cleanup();
+    void resetTemporalState();   // 视频回绕/循环时复位滤波/PID/时序状态
     void startSerialRetryTimer();
     void applyLinkState(DetectionStatus& s);
     DetectionSnapshot buildSnapshot(const std::vector<TagPose>& poses, const FusedPose& fused,
@@ -183,20 +184,25 @@ private:
     QTimer* processTimer_ = nullptr;
 
     // ── Logging & Transmission ──
-    CsvLogger csvLogger_;
+    CsvLogger framesLogger_;   // frames_*.csv：每处理帧一行（含丢失/外推/回中）
+    CsvLogger tagsLogger_;     // tags_*.csv：每检测到标签一行（含被拒）
+    bool csvErrorReported_ = false;
     FixedRateTransmitter* transmitter_ = nullptr;
     std::string serialPort_ = "auto";
-    int serialBaud_ = 57600;
+    int serialBaud_ = 115200;
     bool enableSerial_ = false;
     QTimer* serialRetryTimer_ = nullptr;   // auto-retry on failed open / dropped link
     int serialRetryAttempt_ = 0;
     bool serialWasConnected_ = false;
 
-    // ── 视觉制导（目标姿态角下行）──
+    // ── 视觉制导（roll/pitch 目标角 + yaw 目标角速度下行）──
     PidGuidance pidGuidance_;
-    AttitudeTarget lastTarget_;            // 最近一次下发的目标姿态角
-    int64_t lastFrameMs_ = 0;              // 上一帧时间戳 (ms)。逐帧更新（不只在有效帧），
-                                           // 否则重捕首帧的间隔会跨整个丢失期
+    AttitudeTarget lastTarget_;            // 最近一次下发的三轴制导目标
+    uint64_t guidanceSession_ = 0;
+    uint16_t guidanceSeq_ = 0;             // v2 指令序号：每条新指令 +1
+    int64_t lastSrcMs_ = -1;               // 上一帧的**源时间**(ms)：相机=采集时刻、
+                                           // 视频=POS_MSEC。用于按真实帧间隔算 dt
+                                           // （比"检测结束时刻"更接近曝光）。-1=尚无。
     int64_t lastDisplayMs_ = 0;            // 上一显示帧时刻 (ms)：显示侧独立限流用
     // 制导是否已经介入过：首次锁定前不发任何目标帧（保持原行为）。否则一旦打开
     // PID 而还没看到标签，回中分支会每帧下发 "valid=1, 角度=0"，等于告诉飞控

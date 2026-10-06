@@ -15,7 +15,7 @@ void PidGuidance::configure(const PidConfig& c)
 {
     cfg_ = c;
     // 只清积分，**保留** outRoll_/outPitch_/outYaw_：配置是运行中热更的，
-    // 清掉指令量会让目标姿态角瞬间跳变，而飞控姿态外环的 D 项作用在误差
+    // 清掉指令量会让目标姿态角/偏航角速度瞬间跳变，而飞控姿态外环的 D 项作用在误差
     // 差分上，会把这一跳变成一次角速度冲击。
     intRoll_ = intPitch_ = intYaw_ = 0.0;
 }
@@ -29,7 +29,7 @@ void PidGuidance::reset()
 double PidGuidance::channel(double& integ, const PidTuning& g,
                             double err, double deriv, double dt, bool integrate)
 {
-    const double lim = std::fabs(g.out_limit_deg);
+    const double lim = std::fabs(g.out_limit);
 
     if (integrate) {
         integ += err * dt;
@@ -55,16 +55,25 @@ PidGuidance::Output PidGuidance::update(const Input& in)
         return o;
     }
 
-    // 只要启用，指令就是权威的 —— 包括回中期间。以 valid=false 下发回中角是
-    // 自相矛盾的：飞控若按 valid=false 走失效保护，会把舵机直接打回中位
-    // （V5.2 的 Control_ForceSafe 绕过渐变限制），正是这里要避免的阶跃。
-    // 丢失由 fading 位单独标记。
+    // 只要启用，指令就是权威的 —— 包括回中期间。回中帧发 valid=1 的动机是
+    // **连贯性**：PC 自己的角度斜坡比飞控侧的接管过渡更贴合本模块的 PID 状态，
+    // 中途切成 valid=0 会打断这条斜坡。丢失由 fading 位单独标记。
+    // （注：早期注释说飞控"按 valid=false 走失效保护把舵机打回中位"——那是已不
+    //  存在的 V5.2 行为；v5 里 valid=0 只是把控制交回 SBUS 并平滑回中，不是阶跃。）
     o.valid = true;
     o.predicted = in.predicted;
 
     const double dt = std::fmin(std::fmax(in.dt_s, 0.001), 0.25);
 
-    if (!in.valid) {
+    // 输入必须有限。NaN 会让 channel() 里的限幅比较（NaN > lim 恒为假）全部失效，
+    // 一旦写进积分器就**永远是 NaN**（只有 configure() 才清），再被 packAngle 的
+    // lround 变成垃圾定值 —— 下发出去是满偏指令，比丢帧更坏。串口是系统边界，
+    // 非有限输入一律与视觉丢失同等对待（按速率回中，后面也会清零积分）。
+    const bool finiteInput = std::isfinite(in.px) && std::isfinite(in.py)
+        && std::isfinite(in.platform_yaw_deg)
+        && std::isfinite(in.vx) && std::isfinite(in.vy);
+
+    if (!in.valid || !finiteInput) {
         // 视觉丢失：把上次指令按配置速率斜坡拉回 0。
         // 不冻结（飞机会一直朝旧方向修正、越修越偏），也不瞬时归零（给飞控
         // 姿态外环一记阶跃）。注意这是"滑行"而非"刹停"：姿态归零 = 横向力
@@ -83,7 +92,7 @@ PidGuidance::Output PidGuidance::update(const Input& in)
         // 外推帧的速度是模型外推出来的，拿它积分会被绕上去；只跑 P/D。
         const bool integrate = !in.predicted;
 
-        // D 源是该通道误差的时间导数：d(px−D)/dt = vx，d(py)/dt = vy。
+        // D 源是平台相对平动速度的机体系分量：pitch 吃 vx（前向），roll 吃 vy（横向）。
         // yaw 没有角速率估计，恒传 0（kd 失效）。
         outRoll_  = channel(intRoll_,  cfg_.roll,  eRoll,  in.vy, dt, integrate);
         outPitch_ = channel(intPitch_, cfg_.pitch, ePitch, in.vx, dt, integrate);
@@ -92,6 +101,6 @@ PidGuidance::Output PidGuidance::update(const Input& in)
 
     o.roll_deg  = outRoll_;
     o.pitch_deg = outPitch_;
-    o.yaw_deg   = outYaw_;
+    o.yaw_rate_dps = outYaw_;
     return o;
 }

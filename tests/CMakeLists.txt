@@ -11,13 +11,16 @@ add_executable(agv_core_tests
     test_framework.h
     test_main.cpp
     test_vision_protocol.cpp
+    test_command_freshness.cpp
     test_config.cpp
     test_calibration.cpp
     test_device_registry.cpp
     test_fusion.cpp
+    test_joint_pnp.cpp
     test_flight_channels.cpp
     test_pid_guidance.cpp
     test_coordinate.cpp
+    test_csv_format.cpp
 )
 
 # Plain-Qt-free console test; no MOC even though the parent enables AUTOMOC.

@@ -2,6 +2,7 @@
 #include "test_framework.h"
 
 #include <cstdio>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -51,6 +52,34 @@ TEST(calibration_legacy_file_no_resolution)
     CHECK(load_calibration(p, K, D, &w, &h));
     CHECK(w == 0 && h == 0);
     CHECK_NEAR(K.at<double>(0, 0), 500.0, 1e-9);
+    std::remove(p.c_str());
+}
+
+TEST(calibration_failed_save_preserves_previous_file)
+{
+    const std::string p = tmpCalPath("cal_preserve");
+    cv::Mat K = (cv::Mat_<double>(3, 3) << 600.0, 0.0, 320.0,
+                                          0.0, 610.0, 240.0,
+                                          0.0, 0.0, 1.0);
+    cv::Mat D = cv::Mat::zeros(1, 5, CV_64F);
+    CHECK(save_calibration(p, K, D, 0.3, 9, 6, 0.029f, 10));
+    cv::Mat invalidK = cv::Mat::zeros(2, 2, CV_64F);
+    CHECK(!save_calibration(p, invalidK, D, 0.3, 9, 6, 0.029f, 10));
+    cv::Mat loadedK, loadedD;
+    CHECK(load_calibration(p, loadedK, loadedD));
+    CHECK_NEAR(loadedK.at<double>(0, 0), 600.0, 1e-9);
+    std::remove(p.c_str());
+}
+
+TEST(calibration_corrupt_file_is_rejected)
+{
+    const std::string p = tmpCalPath("cal_corrupt");
+    { std::ofstream out(p); out << "not a calibration file\n"; }
+    cv::Mat K, D;
+    int w = -1, h = -1;
+    CHECK(!load_calibration(p, K, D, &w, &h));
+    CHECK(K.empty() && D.empty());
+    CHECK(w == 0 && h == 0);
     std::remove(p.c_str());
 }
 

@@ -547,7 +547,11 @@ void CalibrationWizardWidget::onCompute()
         nd.height = imageSize.height;
         devs.push_back(nd);
     }
-    device_store::save(devs);
+    if (!device_store::save(devs)) {
+        QMessageBox::critical(this, "保存失败",
+            "标定文件已写入，但无法更新设备登记表。请检查程序目录的写入权限后重试保存。");
+        return;
+    }
     device_store::rememberLastUsed(key);
 
     savedPath_ = calPath;

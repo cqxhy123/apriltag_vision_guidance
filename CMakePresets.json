@@ -4,6 +4,7 @@
         {
             "name": "windows-x64-release",
             "displayName": "Windows x64 Release (machine paths live in CMakeUserPresets -local)",
+            "binaryDir": "${sourceDir}/build_qt",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
@@ -11,6 +12,7 @@
         {
             "name": "windows-x64-debug",
             "displayName": "Windows x64 Debug (machine paths live in CMakeUserPresets -local)",
+            "binaryDir": "${sourceDir}/build_qt_debug",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }

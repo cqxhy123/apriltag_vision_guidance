@@ -40,9 +40,12 @@ void CaptureThread::start() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
+            const int64_t cap_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
             {
                 std::lock_guard<std::mutex> lk(mtx);
                 std::swap(frame, f);
+                ts_ms_ = cap_ms;
                 pub_id++;
             }
             cv.notify_one();
@@ -60,12 +63,13 @@ void CaptureThread::start() {
     });
 }
 
-bool CaptureThread::read(cv::Mat& out, int& sub_id, int timeout_ms) {
+bool CaptureThread::read(cv::Mat& out, int& sub_id, int64_t& ts_ms, int timeout_ms) {
     std::unique_lock<std::mutex> lk(mtx);
     if (!cv.wait_for(lk, std::chrono::milliseconds(timeout_ms),
                      [&] { return pub_id > sub_id; }))
         return false;
     std::swap(out, frame);
     sub_id = pub_id;
+    ts_ms  = ts_ms_;
     return true;
 }

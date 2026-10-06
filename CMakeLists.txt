@@ -46,7 +46,6 @@ set(GUI_SOURCES
     src/gui/settings_widget.cpp
     src/gui/serial_panel.cpp
     src/gui/help_guide.cpp
-    src/gui/flight_view.cpp
     src/gui/monitor_page.cpp
     src/gui/platform_utils.cpp      # Qt-dependent (QCoreApplication)
 )
@@ -66,7 +65,6 @@ set(GUI_HEADERS
     include/gui/theme.h
     include/gui/qt_meta_types.h
     include/gui/platform_utils.h
-    include/gui/flight_view.h
     include/gui/monitor_page.h
 )
 

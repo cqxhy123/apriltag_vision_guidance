@@ -11,6 +11,7 @@ struct CaptureThread {
     cv::VideoCapture cap;
     cv::Mat frame;
     int  pub_id = 0;
+    int64_t ts_ms_ = 0;   // 当前 frame 的采集时刻（steady_clock 毫秒），随帧一起 pub
     std::atomic<bool> running{true};
     std::mutex mtx;
     std::condition_variable cv;
@@ -25,7 +26,9 @@ struct CaptureThread {
 
     // 阻塞至多 timeout_ms 等一帧新的（pub_id 前进）；取不到返回 false。
     // 超时须大于相机周期，否则轮询早到的这一轮会空转跳过。
-    bool read(cv::Mat& out, int& sub_id, int timeout_ms = 1000);
+    // ts_ms 输出该帧的**采集时刻**（steady_clock 毫秒；比"检测结束时刻"更接近曝光，
+    // 用于按真实帧间隔算速度/PID dt）。
+    bool read(cv::Mat& out, int& sub_id, int64_t& ts_ms, int timeout_ms = 1000);
 
     // 属性在构造函数内(采集线程启动前)探测并缓存；线程运行后 cap 只归采集线程，
     // 调用方读缓存避免跨线程访问 cv::VideoCapture。

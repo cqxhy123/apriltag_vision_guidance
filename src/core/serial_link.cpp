@@ -5,7 +5,10 @@
 bool SerialLink::open(const char* port, int baud) {
     close();   // 幂等：必须先关旧句柄。否则覆盖 h 会泄漏句柄，且该端口一直被本进程占着
                // （掉线/重连路径下 h 可能仍是有效值，直接 CreateFile 既失败又泄漏）
-    h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+    // Win32 的 COM10 及以上不能用裸 "COM10" 打开；统一使用设备路径，
+    // UI 和重连缓存仍保留用户熟悉的 "COM10" 名称。
+    const std::string device_path = std::string("\\\\.\\") + port;
+    h = CreateFileA(device_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
@@ -36,7 +39,7 @@ bool SerialLink::open(const char* port, int baud) {
     to.ReadTotalTimeoutConstant = 0;
     to.WriteTotalTimeoutMultiplier = 0;
     to.WriteTotalTimeoutConstant = 200;   // 写最多等 200ms，超时按写失败走重连
-    SetCommTimeouts(h, &to);
+    if (!SetCommTimeouts(h, &to)) { last_error = "config_failed"; close(); return false; }
     DCB dcb = {};
     dcb.DCBlength = sizeof(DCB);
     if (!GetCommState(h, &dcb)) { last_error = "config_failed"; close(); return false; }
@@ -148,11 +151,12 @@ std::vector<std::string> list_serial_ports() {
 }
 
 bool open_serial_auto(SerialLink& sl, int baud) {
-    for (const auto& port : list_serial_ports()) {
+    const auto ports = list_serial_ports();
+    for (const auto& port : ports) {
         if (sl.open(port.c_str(), baud)) return true;
     }
-    sl.last_error = "no_com";
-    std::cerr << "[SERIAL] No COM port found. Running without wireless." << std::endl;
+    sl.last_error = ports.empty() ? "no_com" : "all_ports_unavailable";
+    std::cerr << "[SERIAL] No usable COM port. Running without wireless." << std::endl;
     return false;
 }
 

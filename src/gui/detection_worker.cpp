@@ -1,14 +1,22 @@
 #include "detection_worker.h"
 
 #include <QImage>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QSettings>
+#include <QLockFile>
+#include <QStandardPaths>
+#include <QDir>
+#include <algorithm>
 
 #include <iostream>
 #include <cstdio>
+#include <cmath>
 #include <filesystem>
 
 #include "calibration.h"
 #include "coordinate.h"
+#include "guidance_session.h"
 
 namespace fs = std::filesystem;
 
@@ -16,10 +24,10 @@ using namespace cv;
 
 // ─── Helper: 显示帧（与检测帧解耦：限流 + 预缩放）─────────────────────
 
-// 显示侧限流 ~25fps。预览窗口最大也才 300×180（飞行 PiP）到 320×176（调试 PIP），
-// 把 30–60fps 的检测帧全量推给 GUI，只会让 GUI 线程忙于「拷 QImage → 平滑缩放 →
-// 与 GL 表面合成」，成本随帧率线性涨 —— 表现是画面还行但按钮/菜单/切页变钝。
-static constexpr int kDisplayMinIntervalMs = 40;
+// 显示侧最高约 40fps，且 frameInFlight_ 保证 GUI 忙时只保留一帧。
+// 30fps 图传的帧间隔约 33ms：旧值 40ms 会固定跳过每隔一帧，检测 30fps
+// 而预览仅约 15fps。25ms 留出采集时钟抖动余量，同时限制高帧率设备的显示负载。
+static constexpr int kDisplayMinIntervalMs = 25;
 
 // 预缩放上限。GUI 侧 QImage::scaled 的代价随**源**尺寸走：1080p 缩到 320 宽每帧要
 // 十几毫秒，先在 worker 侧缩到 ≤640 宽（INTER_AREA，缩小时质量最好），GUI 端就只剩
@@ -46,6 +54,7 @@ static std::string fpsText(double v)
 static std::string serialReasonZh(const std::string& code)
 {
     if (code == "no_com")        return "未找到可用串口";
+    if (code == "all_ports_unavailable") return "所有端口均无法打开（请明确选口）";
     if (code == "not_found")     return "端口不存在";
     if (code == "access_denied") return "端口被拒绝访问";
     if (code == "in_use")        return "端口被占用";
@@ -165,8 +174,23 @@ void DetectionWorker::start(const DetectionConfig& config)
     pidGuidance_.configure(filterConfig_.pid);
     pidGuidance_.reset();             // configure 保留上次输出（热更用），启动需从零开始
     lastTarget_ = AttitudeTarget{};   // 重置保持目标
+    guidanceSeq_ = 0;                 // 新会话起点
+    { // 每次检测启动均分配会话，允许本次运行切换到 v3
+        const QString stateDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QDir().mkpath(stateDir);
+        QLockFile sessionLock(stateDir + "/vision-session.lock");
+        if (!sessionLock.tryLock(1000)) { emit errorOccurred("Cannot allocate guidance session"); cleanup(); return; }
+        QSettings sessions(stateDir + "/vision-session.ini", QSettings::IniFormat);
+        const quint64 prev = sessions.value("last", 0).toULongLong();
+        const quint64 wall = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
+        guidanceSession_ = next_guidance_session(prev, wall);
+        if (guidanceSession_ == 0) { emit errorOccurred("Guidance session exhausted"); cleanup(); return; }
+        sessions.setValue("last", QVariant::fromValue(static_cast<qulonglong>(guidanceSession_)));
+        sessions.sync();
+        if (sessions.status() != QSettings::NoError) { emit errorOccurred("Cannot persist guidance session"); cleanup(); return; }
+    }
     lastPose_ = PoseFeedback{};       // 重置定点量测帧
-    lastFrameMs_ = 0;
+    lastSrcMs_ = -1;
     lastDisplayMs_ = -(int64_t)kDisplayMinIntervalMs;   // 首帧立即显示，不等限流窗口
     guidanceEngaged_ = false;         // 首次锁定前不发目标帧
     poseEngaged_ = false;             // 首次锁定前不发量测帧
@@ -230,6 +254,8 @@ void DetectionWorker::start(const DetectionConfig& config)
     serialWasConnected_ = false;
     if (enableSerial_) {
         transmitter_ = new FixedRateTransmitter(20);
+        transmitter_->setUseV2(config.filterConfig.guidance_v2_enabled);
+        transmitter_->setUseV3(config.filterConfig.guidance_v3_enabled);
         bool serialOk = false;
         if (serialPort_ == "auto" || serialPort_.empty()) {
             serialOk = transmitter_->open_auto(serialBaud_);
@@ -242,25 +268,54 @@ void DetectionWorker::start(const DetectionConfig& config)
     }
 
     // Init CSV logger
+    csvErrorReported_ = false;
     if (config.enableCsv) {
-        // Cleanup: delete CSV files older than 30 days
-        std::string csvDir = config.csvOutputPath;
-        fs::create_directories(csvDir);
-        auto now = fs::file_time_type::clock::now();
-        for (const auto& entry : fs::directory_iterator(csvDir)) {
-            if (!entry.is_regular_file() || entry.path().extension() != ".csv")
-                continue;
-            auto ftime = fs::last_write_time(entry);
-            auto age = std::chrono::duration_cast<std::chrono::hours>(now - ftime).count();
-            if (age > 720) { // 30 days
-                fs::remove(entry.path());
+        const fs::path csvDir(config.csvOutputPath);
+        std::error_code ec;
+        fs::create_directories(csvDir, ec);
+        if (ec) {
+            csvErrorReported_ = true;
+            emit errorOccurred(QString("CSV 目录无法创建：%1\n检测将继续，但本次不记录 CSV。")
+                .arg(QString::fromStdString(csvDir.string())));
+        } else {
+            // 清理失败不能中断检测，也不能覆盖之前的日志。
+            const auto now = fs::file_time_type::clock::now();
+            for (fs::directory_iterator it(csvDir, ec), end; !ec && it != end; it.increment(ec)) {
+                if (!it->is_regular_file(ec) || ec || it->path().extension() != ".csv") {
+                    ec.clear();
+                    continue;
+                }
+                const auto ftime = fs::last_write_time(it->path(), ec);
+                if (ec) { ec.clear(); continue; }
+                if (std::chrono::duration_cast<std::chrono::hours>(now - ftime).count() > 720)
+                    fs::remove(it->path(), ec);
+                ec.clear();
+            }
+            const QString base = QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")
+                + "_" + QString::number(QCoreApplication::applicationPid());
+            QString stamp = base;
+            bool unique = false;
+            for (int suffix = 0; suffix < 1000 && !ec; ++suffix) {
+                stamp = suffix == 0 ? base : base + "_" + QString::number(suffix);
+                const bool framesExist = fs::exists(csvDir / ("frames_" + stamp.toStdString() + ".csv"), ec);
+                if (ec) break;
+                const bool tagsExist = fs::exists(csvDir / ("tags_" + stamp.toStdString() + ".csv"), ec);
+                if (ec) break;
+                if (!framesExist && !tagsExist) { unique = true; break; }
+            }
+            bool framesOk = false, tagsOk = false;
+            if (unique) {
+                const std::string framesPath = (csvDir / ("frames_" + stamp.toStdString() + ".csv")).string();
+                const std::string tagsPath   = (csvDir / ("tags_" + stamp.toStdString() + ".csv")).string();
+                framesOk = framesLogger_.open(framesPath, frame_csv_header());
+                tagsOk = tagsLogger_.open(tagsPath, tag_csv_header());
+            }
+            if (!framesOk || !tagsOk) {
+                csvErrorReported_ = true;
+                emit errorOccurred(QString("CSV 文件无法写入：%1\n检测将继续，日志可能不完整。")
+                    .arg(QString::fromStdString(csvDir.string())));
             }
         }
-        QString csvName = QString("pose_log_%1.csv")
-            .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
-        std::string csvPath = csvDir + "/" + csvName.toStdString();
-        if (!csvLogger_.open(csvPath))
-            std::cerr << "[CSV] Cannot open " << csvPath << std::endl;
     }
 
     // Init state
@@ -349,28 +404,52 @@ void DetectionWorker::stop()
 
 // ─── Frame Processing ──────────────────────────────────────────────
 
+void DetectionWorker::resetTemporalState()
+{
+    if (fusionPipeline_) fusionPipeline_->reset();   // 清滤波（位置/速度/丢失/准入/外推）
+    pidGuidance_.reset();                            // 清 PID 积分与输出
+    guidanceEngaged_ = false;                        // 回到"首次锁定前不发帧"
+    poseEngaged_     = false;
+    lastTarget_      = AttitudeTarget{};
+    lastPose_        = PoseFeedback{};
+    // **不重置 guidanceSeq_**：报文会话属于"连接"、不属于"视频"。回绕后若序号归零，
+    // 而飞控会话仍有效 → 新低序号被判倒序(ooo) → 且倒序帧会刷新飞控会话时间 → 永久
+    // 卡死无法恢复。序号在同一连接期间必须保持连续。
+    lastSrcMs_       = -1;
+}
+
 void DetectionWorker::processNextFrame()
 {
     if (!running_) return;
 
-    // 1. Acquire frame
+    // 1. Acquire frame（同时取该帧的**源时间** srcMs：相机=采集时刻，视频=POS_MSEC）
+    int64_t srcMs = -1;
+    bool looped = false;
     if (isVideoMode_ && videoCapture_) {
         if (!videoCapture_->read(frameA_) || frameA_.empty()) {
-            // Rewind
+            // 回放到末尾 → 回到开头。重置帧号、时间基准，并**同步复位滤波/PID/时序状态**
+            // （否则跨回绕的源时间倒退会让速度/积分出垃圾）。
             videoCapture_->set(cv::CAP_PROP_POS_FRAMES, 0);
+            resetTemporalState();
             frameId_ = 0;
             t0_ = std::chrono::steady_clock::now();
             return;
         }
+        srcMs = (int64_t)videoCapture_->get(cv::CAP_PROP_POS_MSEC);   // 视频源时间(ms)
+        if (lastSrcMs_ >= 0 && srcMs < lastSrcMs_) looped = true;      // 源时间回绕(无缝循环)
     } else if (captureThreadA_) {
         // 超时须长于相机周期（约 32ms），否则轮询早到时该轮空转跳过；
         // 又须有限：stop() 是 BlockingQueued 到本线程的，会等这一读返回。
-        if (!captureThreadA_->read(frameA_, subIdA_, 40)) {
+        if (!captureThreadA_->read(frameA_, subIdA_, srcMs, 40)) {
             // No frame available this tick — try again next timer tick
             return;
         }
     } else {
         return;
+    }
+    if (looped) {
+        resetTemporalState();
+        frameId_ = 0;
     }
 
     // 单帧处理耗时的计时起点：放在「读到帧之后」，所以不含阻塞等帧的时间
@@ -459,33 +538,99 @@ void DetectionWorker::processNextFrame()
 
     // 3. Pose estimation for each tag
     lap(PS_DETECT);   // apriltag 检测（+ROI 偏移回全图）
+    std::vector<TagReject> rejects;   // 未知ID / RPE 超限，仅用于日志
     std::vector<TagPose> poses = estimate_and_annotate_tags(
-        dets, gray, frameA_, tagConfigs_, K_, D_, filterConfig_.max_rpe);
-    lap(PS_ESTIMATE); // 逐标签 EPnP/RPE + 标绘
+        dets, gray, frameA_, tagConfigs_, K_, D_, filterConfig_.max_rpe, &rejects);
+    lap(PS_ESTIMATE); // 逐标签 IPPE/RPE + 标绘
 
-    // 4. Multi-tag spatial fusion + temporal filtering
-    FusedPose fused = fusionPipeline_->process(poses);
+    // 帧间隔逐帧更新，且**必须早于融合** —— 融合内按累计真实时间差分求速度。
+    // 逐帧（不只在有效帧）更新：相机周期与检测成败无关，且若只在有效帧更新，
+    // 重捕首帧的间隔会跨整个丢失期。
+    // nowMs = 主机接收时刻（相对启动），供 0x03 时间戳与 CSV 用。
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0_).count();
+    // 帧间隔取自**源时间**（相机采集时刻 / 视频 POS_MSEC），比"检测结束时刻"更接近曝光；
+    // 视频还因此与播放速度无关。源时间未推进 → 用默认值。
+    double frameDt = (lastSrcMs_ >= 0 && srcMs > lastSrcMs_)
+                   ? (double)(srcMs - lastSrcMs_) / 1000.0 : 0.033;
+    lastSrcMs_ = srcMs;
+    if (frameDt <= 0.0) frameDt = 0.033;
+    // 融合差分用**真实**间隔（速度 = Δp/Δt 必须真实；跨丢帧的 dt_accum 也靠它累加）。
+    // PID 积分步长**单独钳制**，防止一次长间隔把积分器踹飞。
+    const double pidDt = std::min(frameDt, 0.25);
+
+    // 4. 融合（多标签走**联合角点 PnP**，第二批）+ 时序滤波。
+    //    **质量拒绝**（joint 判量测不可信）**不得回退**——否则异常量测会重新进管线；
+    //    只有"解不出"（单标签 / 关闭 / 求解失败）才回退逐标签面积加权。
+    FusedPose raw;
+    if (filterConfig_.joint_pnp_enabled && poses.size() >= 2) {
+        Vec4d prev_q(1, 0, 0, 0);
+        bool have_prev = false;
+        if (fusedPrev_.valid && fusedPrev_.T_pltf_in_cam.rows == 4) {
+            Mat Rp, tp_prev;
+            decompose_4x4(fusedPrev_.T_pltf_in_cam, Rp, tp_prev);
+            prev_q = mat_to_quat(Rp);
+            have_prev = true;
+        }
+        raw = fuse_poses_joint(poses, tagConfigs_, K_, D_, prev_q, have_prev, filterConfig_);
+        if (!raw.valid && !raw.quality_reject)
+            raw = fuse_poses(poses);   // 仅"解不出"回退；质量拒绝留作丢失处理
+    } else {
+        raw = fuse_poses(poses);       // 单标签 / 联合解关闭
+    }
+    FusedPose fused = fusionPipeline_->applyFilter(raw, frameDt);
     fusedPrev_ = fused;
 
     // 融合位姿一次性分解（相机系 + FRD 平移），供 显示/CSV/制导/快照 共享
     DecomposedPose dp;
-    const bool poseUsable = fused.valid
+    // 位姿可用 = 形状对 + 全有限。拆两步以区分"矩阵形状不对"(POSE_UNUSABLE) 与
+    // "数值非有限(NaN/Inf)"(NONFINITE) —— 后者绝不能喂 PID（会把积分器永久污染）。
+    const bool poseShapeOk = fused.valid
         && fused.T_pltf_in_cam.rows == 4 && fused.T_pltf_in_cam.cols == 4
         && fused.T_pltf_in_cam.type() == CV_64F;
+    bool poseFinite = poseShapeOk;
+    if (poseShapeOk) {
+        const double* p = fused.T_pltf_in_cam.ptr<double>();
+        for (int i = 0; i < 16 && poseFinite; i++)
+            if (!std::isfinite(p[i])) poseFinite = false;
+    }
+    const bool poseUsable = poseShapeOk && poseFinite;
 
-    // 帧间隔逐帧更新（不只在有效帧）：相机周期与检测成败无关，且若只在有效帧
-    // 更新，重捕首帧的间隔会跨整个丢失期 —— 拿去换算速度会放大数倍，喂进 D 项
-    // 就是一记冲击。
-    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - t0_).count();
-    double frameDt = (lastFrameMs_ > 0) ? (double)(nowMs - lastFrameMs_) / 1000.0 : 0.033;
-    lastFrameMs_ = nowMs;
-    if (frameDt <= 0.0) frameDt = 0.033;
-    if (frameDt > 0.25) frameDt = 0.25;
+    // 制导专用闸门，比 poseUsable 严：位置环只吃「多标签互检通过」的位姿。
+    // 只测到 1–2 个标签时融合没有交叉校验（MAD 要 ≥3 才启动），单标签误检会
+    // 直接变成指令 —— 故低于 pid.min_tags 就按视觉丢失处理（走回中斜坡）。
+    // **不改 poseUsable 本身**：那会让单标签时 3D 视图与 CSV 一起黑掉，而调试
+    // 恰恰要看得到这个误检。
+    // 外推帧（predicted）豁免：它的 tag_count 恒为 0（没有检测可数），而外推正是
+    // 为骑过短暂遮挡设计的 —— 按标签数把它掐掉等于废掉外推功能。
+    // 重捕准入（第一批 C）：长丢失后连续通过创新门的帧数不足（reacquiring）时，
+    // 即便位姿可用也不让制导跟随 —— 避免刚重捕就吃一帧不可靠位姿，按丢失回中。
+    const bool guidanceTagOk = !fused.reacquiring
+        && (fused.predicted || fused.tag_count >= filterConfig_.pid.min_tags);
 
     cv::Vec3d velBody(0, 0, 0);
     PidGuidance::Output pidOut;
-    lap(PS_FUSE);   // 融合 + 位姿分解 + 帧间隔/速度换算
+    lap(PS_FUSE);   // 融合 + 位姿分解 + 帧间隔
+
+    // ── 逐帧日志（第一批 A）：本帧一行，永远写（CSV 关时 logger 未开，write 自动无操作）──
+    FrameLog fl;
+    fl.timestamp_ms    = nowMs;
+    fl.guidance_session = filterConfig_.guidance_v3_enabled ? guidanceSession_ : 0;
+    fl.frame_id        = frameId_;
+    fl.dt_ms           = frameDt * 1000.0;
+    fl.pose_ok         = poseUsable;
+    fl.predicted       = fused.predicted;
+    fl.guidance_tag_ok = guidanceTagOk;
+    fl.reacquiring     = fused.reacquiring;
+    fl.tags_detected   = (int)(poses.size() + rejects.size());
+    fl.tags_inliers    = fused.tag_count;
+    fl.total_area      = fused.total_area;
+    fl.warmup          = fused.warmup;
+    fl.lost_count      = fused.lost_count;
+    fl.pid_enabled     = filterConfig_.pid.enabled;
+    fl.has_raw         = fused.has_raw;
+    fl.raw_t           = fused.raw_t;
+    fl.raw_q           = fused.raw_q;
 
     if (poseUsable) {
 
@@ -502,19 +647,33 @@ void DetectionWorker::processNextFrame()
             dp.ok = true;
         }
 
+        fl.has_fused          = true;
+        fl.fused_t            = dp.t_cam;
+        fl.fused_q            = dp.q;
+        fl.fused_euler_deg    = dp.euler_deg;
+        fl.fused_yaw_board_deg= dp.yaw_board_deg;
+        fl.fused_distance_m   = fused.distance;
+
         // 绘制平台中心点（用于 GUI 显示）—— 标注需相机系投影，保持用 fused 原矩阵
         draw_platform_center(frameA_, fused, K_, D_, maxTagSize_ * 0.6);
 
-        // 融合速度 → 机体 FRD (m/s)。vel_cam_per_frame 的单位是 **m/帧**，
-        // 换算必须除以帧间隔；幅值钳位作为兜底（离群尖峰 × kd 是直接进指令的）。
-        velBody = camera_to_body_frd(fused.vel_cam_per_frame) / frameDt;
+        // 板系速度 → 相机系（用当前姿态 R 把板系向量转过来）→ 机体 FRD。
+        // 融合给的是板系 m/s（纯平动，无转动耦合），不再需要除以帧间隔。
+        // 幅值钳位作为兜底：离群尖峰 × kd 是直接进指令的。
+        cv::Mat vc = dp.R * (cv::Mat_<double>(3, 1) << fused.vel_board_mps[0],
+                                                      fused.vel_board_mps[1],
+                                                      fused.vel_board_mps[2]);
+        cv::Vec3d velCam(vc.at<double>(0), vc.at<double>(1), vc.at<double>(2));
+        velBody = camera_to_body_frd(velCam);
+        fl.vel_cam  = velCam;    // 相机系 m/s
+        fl.vel_body = velBody;   // 钳位前，日志留原始值
         const double vlim = filterConfig_.pid.vel_limit_mps;
         const double vmag = cv::norm(velBody);
-        if (vlim > 0.0 && vmag > vlim) velBody *= (vlim / vmag);
+        if (vlim > 0.0 && vmag > vlim) { velBody *= (vlim / vmag); fl.vel_clamped = true; }
 
-        // 视觉制导 PID → 目标姿态角（MSG_GUIDANCE_TARGET，13B）
+        // 视觉制导 PID → roll/pitch 目标角 + yaw 目标角速度（默认 V3，29B）
         // 与串口是否连着无关：台架调试不开串口也要能在飞行页看到输出。
-        if (filterConfig_.pid.enabled) {
+        if (filterConfig_.pid.enabled && guidanceTagOk) {
             PidGuidance::Input in;
             in.px = dp.pos_body(0);
             in.py = dp.pos_body(1);
@@ -523,7 +682,7 @@ void DetectionWorker::processNextFrame()
             // 航向用 board_relative_yaw_deg 的真值，不是 euler_deg[2] —— 后者是
             // 相机系 ZYX 分解里绕光学轴的角，物理上是**横滚**（相机Z=机体X=前向）。
             in.platform_yaw_deg = dp.yaw_board_deg;
-            in.dt_s = frameDt;
+            in.dt_s = pidDt;
             in.valid = true;
             in.predicted = fused.predicted;
 
@@ -532,17 +691,28 @@ void DetectionWorker::processNextFrame()
             if (transmitter_ && enableSerial_) {
                 lastTarget_.roll_deg      = (float)pidOut.roll_deg;
                 lastTarget_.pitch_deg     = (float)pidOut.pitch_deg;
-                lastTarget_.yaw_cmd_deg   = (float)pidOut.yaw_deg;
+                lastTarget_.yaw_rate_dps  = (float)pidOut.yaw_rate_dps;
                 lastTarget_.usable        = pidOut.valid;
                 lastTarget_.predicted     = pidOut.predicted;
                 lastTarget_.fading        = pidOut.fading;
+                lastTarget_.seq           = ++guidanceSeq_;      // v2：新指令新号
+                lastTarget_.timestamp_ms  = (uint32_t)nowMs;     // v2：生成时刻
+                lastTarget_.session_id = guidanceSession_;
                 transmitter_->sendTarget(lastTarget_);
+                fl.send_guidance = true;
+                fl.send_guidance_cmd = cv::Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_rate_dps);
+                fl.send_flags = (lastTarget_.usable ? 1 : 0)
+                              | (lastTarget_.predicted ? 2 : 0)
+                              | (lastTarget_.fading ? 4 : 0);
+                fl.send_seq = (int)lastTarget_.seq;   // 本帧提交的指令序号（供与 tx_seq 关联）
             }
         }
         lap(PS_CTRL);   // 位姿分解 + 平台中心标绘 + 速度换算 + 制导 PID/下发
 
         // 定点量测帧（MSG_POSE_FEEDBACK，30B）：此模式下 PC 是传感器不是控制器 ——
         // 飞控自己的估计器把本帧当低频绝对量测，补 IMU/GPS 的长期漂移。
+        // **但飞控 v5 没有消费方**（无位置估计器、无绝对航向参考），对接 v5 时应保持关闭；
+        // 这一段是为将来的定点模式保留的。
         // 与 pid.enabled 相互独立，两个开关各自管自己的帧。
         // 外推帧照样下发但 valid=0：外推位置是猜的，当量测喂估计器就是喂假数据，
         // 由飞控按 valid 丢弃（predicted 位留给日志/调试看）。
@@ -564,36 +734,14 @@ void DetectionWorker::processNextFrame()
             lastPose_.usable     = !fused.predicted;
             lastPose_.predicted =  fused.predicted;
             poseEngaged_ = true;
-            if (transmitter_ && enableSerial_)
+            if (transmitter_ && enableSerial_) {
                 transmitter_->sendPose(lastPose_);
+                fl.send_pose = true;
+                fl.send_pose_flags = (lastPose_.usable ? 1 : 0) | (lastPose_.predicted ? 2 : 0);
+            }
         }
 
-        // CSV 日志
-        int64_t ts = nowMs;
-
-        for (auto& tp : poses) {
-            Vec4d qi = mat_to_quat(tp.R_tag_in_cam);
-            Vec3d eui = rotationMatrixToEulerAngles(tp.R_tag_in_cam);
-
-            PoseData pd;
-            pd.timestamp_ms = ts;
-            pd.frame_id = frameId_;
-            pd.tag_id = tp.id;
-            pd.t = tp.tvec;
-            pd.q = qi;
-            pd.euler_deg = Vec3d(eui[0]*180/CV_PI, eui[1]*180/CV_PI, eui[2]*180/CV_PI);
-            pd.area_px = tp.area_px;
-            pd.fused_t = dp.t_cam;
-            pd.fused_q = dp.q;
-            pd.fused_euler_deg = dp.euler_deg;
-            pd.total_tags = fused.tag_count;
-            pd.total_area = fused.total_area;
-            pd.fused_distance = fused.distance;
-            pd.fused_vel_mps = velBody;
-            pd.pid_target_deg = Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_deg);
-            csvLogger_.write(pd);
-        }
-        lap(PS_CSV);   // 定点量测帧组装 + CSV 逐标签写（异步入队，不是磁盘 I/O）
+        // CSV 日志已移到本函数末尾统一写（帧行 + 标签行），见下方「逐帧日志写盘」。
     }
 
     // 视觉丢失 / 位姿不可用：让 PID 按配置速率把目标角回中并继续下发，而不是
@@ -602,19 +750,33 @@ void DetectionWorker::processNextFrame()
     // 注意这是「滑行」而非「刹停」：姿态归零 = 横向力归零，飞机保持最后的
     // 相对速度漂移，需靠遥控接手。
     // guidanceEngaged_ 门控：首次锁定前不发帧。
-    if (!poseUsable && filterConfig_.pid.enabled && guidanceEngaged_) {
+    // 注意条件里**必须**含 !guidanceTagOk：单标签帧若两边都不走，本帧就不发（发送线程
+    // **不重发**）—— 飞控会一直按上一次(非回中)指令飞到超时，而不是这里要的
+    // "按丢失处理走回中斜坡"。
+    if ((!poseUsable || !guidanceTagOk)
+        && filterConfig_.pid.enabled && guidanceEngaged_) {
         PidGuidance::Input in;
-        in.dt_s = frameDt;
+        in.dt_s = pidDt;
         in.valid = false;
         pidOut = pidGuidance_.update(in);
+        fl.fading = true;
         if (transmitter_ && enableSerial_) {
             lastTarget_.roll_deg      = (float)pidOut.roll_deg;
             lastTarget_.pitch_deg     = (float)pidOut.pitch_deg;
-            lastTarget_.yaw_cmd_deg   = (float)pidOut.yaw_deg;
+            lastTarget_.yaw_rate_dps  = (float)pidOut.yaw_rate_dps;
             lastTarget_.usable        = pidOut.valid;
             lastTarget_.predicted     = false;
             lastTarget_.fading        = pidOut.fading;
-            transmitter_->sendTarget(lastTarget_);
+            lastTarget_.seq           = ++guidanceSeq_;      // v2：回中也是一条新指令
+            lastTarget_.timestamp_ms  = (uint32_t)nowMs;
+            lastTarget_.session_id = guidanceSession_;
+                transmitter_->sendTarget(lastTarget_);
+            fl.send_guidance = true;
+            fl.send_guidance_cmd = cv::Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_rate_dps);
+            fl.send_flags = (lastTarget_.usable ? 1 : 0)
+                          | (lastTarget_.predicted ? 2 : 0)
+                          | (lastTarget_.fading ? 4 : 0);
+            fl.send_seq = (int)lastTarget_.seq;
         }
     }
 
@@ -626,9 +788,72 @@ void DetectionWorker::processNextFrame()
         lastPose_.usable     = false;
         lastPose_.predicted = false;
         lastPose_.confidence = 0;   // 此刻没看到任何标签
-        if (transmitter_ && enableSerial_)
+        if (transmitter_ && enableSerial_) {
             transmitter_->sendPose(lastPose_);
+            fl.send_pose = true;
+            fl.send_pose_flags = 0;   // usable=0, predicted=0（本分支即"不可用"）
+        }
     }
+
+    // ── 逐帧日志写盘（第一批 A）：帧行永远写；标签行覆盖 接受(0)/未知(1)/RPE(2)/MAD(3) ──
+    // **具体原因优先**：门拒/质量拒即便外推耗尽（poseUsable=false）也要如实记录，不落成
+    // 通用的 POSE_UNUSABLE。
+    if (fused.quality_reject) {
+        fl.reject_code = REJ_QUALITY;   // 联合解质量拒绝
+    } else if (fused.gated) {
+        fl.reject_code = REJ_GATE;      // 被跨帧位置创新门拒
+    } else if (poseShapeOk && !poseFinite) {
+        fl.reject_code = REJ_NONFINITE; // 位姿含 NaN/Inf
+    } else if (!poseUsable) {
+        fl.reject_code = (poses.empty() && rejects.empty()) ? REJ_NO_DETECTIONS : REJ_POSE_UNUSABLE;
+    } else if (!fused.predicted && fused.tag_count < filterConfig_.pid.min_tags) {
+        fl.reject_code = REJ_BELOW_MIN_TAGS;
+    } else {
+        fl.reject_code = REJ_NONE;      // 量测可用（若在重捕准入，见 reacquiring 列）
+    }
+    fl.pid_target = cv::Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_rate_dps);
+    // 指令帧串口写结果（按 seq 关联、异步延后）：只消费一次，避免旧结果逐帧重记。
+    if (transmitter_) {
+        uint16_t wseq = 0; int wok = -1;
+        if (transmitter_->takeLastWriteResult(wseq, wok)) { fl.tx_seq = (int)wseq; fl.tx_ok = wok; }
+    }
+    framesLogger_.write(format_frame_row(fl));
+
+    for (const auto& tp : poses) {
+        TagLog tl;
+        tl.timestamp_ms = nowMs;
+        tl.frame_id     = frameId_;
+        tl.tag_id       = tp.id;
+        tl.area_px      = tp.area_px;
+        tl.rpe          = tp.rpe;
+        tl.status       = TAG_ACCEPT;
+        for (int i = 0; i < 8; i++) tl.corners[i] = tp.corners[i];
+        tl.has_pose     = true;
+        tl.tvec         = tp.tvec;
+        tl.q            = mat_to_quat(tp.R_tag_in_cam);
+        for (int id : fused.rejected_ids)
+            if (id == tp.id) { tl.status = TAG_MAD; break; }
+        tagsLogger_.write(format_tag_row(tl));
+    }
+    for (const auto& r : rejects) {
+        TagLog tl;
+        tl.timestamp_ms = nowMs;
+        tl.frame_id     = frameId_;
+        tl.tag_id       = r.id;
+        tl.area_px      = r.area_px;
+        tl.rpe          = r.rpe;
+        tl.status       = (r.reason == 1) ? TAG_UNKNOWN : TAG_RPE;
+        for (int i = 0; i < 8; i++) tl.corners[i] = r.corners[i];
+        tl.has_pose     = r.has_pose;
+        tl.tvec         = r.tvec;
+        tl.q            = r.q;
+        tagsLogger_.write(format_tag_row(tl));
+    }
+    if (!csvErrorReported_ && (framesLogger_.failed() || tagsLogger_.failed())) {
+        csvErrorReported_ = true;
+        emit errorOccurred("CSV 写入失败，请检查磁盘空间及程序目录写入权限。检测将继续，但日志可能不完整。");
+    }
+    lap(PS_CSV);   // 帧行 + 标签行（异步入队，非磁盘 I/O）
 
     // Emit detection data snapshot for UI panels (3D scene / flight data page)
     DetectionSnapshot snapForEmit = buildSnapshot(poses, fused, &dp, &pidOut, velBody);
@@ -685,7 +910,9 @@ void DetectionWorker::processNextFrame()
     if (transmitter_ && enableSerial_) {
         std::string tx, rx;
         if (transmitter_->takeTraffic(tx, rx))
-            emit serialTraffic(QString::fromStdString(tx), QString::fromStdString(rx));
+            // RX 是原始字节，不能按 UTF-8 解码；否则 0x80–0xFF 等字节会变成替换字符。
+            emit serialTraffic(QString::fromStdString(tx),
+                               QString::fromLatin1(rx.data(), static_cast<qsizetype>(rx.size())));
     }
 
     lap(PS_EMIT);   // 快照 + 三次 emit（显示帧要预缩放 + QImage 拷贝）
@@ -715,7 +942,7 @@ DetectionSnapshot DetectionWorker::buildSnapshot(
     if (pid) {
         snap.pid_roll_deg  = pid->roll_deg;
         snap.pid_pitch_deg = pid->pitch_deg;
-        snap.pid_yaw_deg   = pid->yaw_deg;
+        snap.pid_yaw_rate_dps = pid->yaw_rate_dps;
         // Output::enabled == 本帧真的调用了 update()（关闭时为默认构造，false）
         snap.pid_valid     = pid->enabled;
     }
@@ -762,7 +989,13 @@ DetectionSnapshot DetectionWorker::buildSnapshot(
 
 void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
 {
+    const bool current_v2 = filterConfig_.guidance_v2_enabled;
+    const bool current_v3 = filterConfig_.guidance_v3_enabled;
     filterConfig_ = fc;
+    if (running_) { // 报文版本只在下一次检测启动切换，避免运行中降级或日志域变化
+        filterConfig_.guidance_v2_enabled = current_v2;
+        filterConfig_.guidance_v3_enabled = current_v3;
+    }
     if (fusionPipeline_) {
         fusionPipeline_->updateConfig(fc);
     }
@@ -802,7 +1035,8 @@ void DetectionWorker::cleanup()
     if (tf_) { tag36h11_destroy(tf_); tf_ = nullptr; }
     fusionPipeline_.reset();
     captureThreadA_.reset();
-    csvLogger_.close();
+    framesLogger_.close();
+    tagsLogger_.close();
 }
 
 // ─── Serial auto-retry ─────────────────────────────────────────────

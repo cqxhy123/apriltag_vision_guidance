@@ -7,6 +7,7 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QCheckBox>
+#include <QToolButton>
 
 #include "types.h"
 
@@ -64,6 +65,7 @@ private:
     void pidToUi(const PidConfig& p);    // PID 控件 ← 配置
     void pidFromUi(PidConfig& p);        // PID 控件 → 配置
     void updatePidEnabledState();   // 勾选状态 ↔ PID 参数灰化/提示语
+    void updateDependencyState();   // 门控/PnP 子参数与主开关保持一致
 
     // ── Factory defaults (immutable after construction) ───────────────
     FilterConfig factoryFilter_;
@@ -82,6 +84,11 @@ private:
     QDoubleSpinBox *velAlpha_ = nullptr;   // 速度平滑系数（制导 D 项的噪声旋钮）
     QDoubleSpinBox *maxRpe_ = nullptr, *roiMargin_ = nullptr;
     QSpinBox       *resetN_ = nullptr, *warmupN_ = nullptr, *roiFF_ = nullptr;
+    QCheckBox      *gateEnable_ = nullptr;   // 跨帧位置创新门开关（第一批 C）
+    QDoubleSpinBox *gateSlack_ = nullptr, *gateK_ = nullptr;
+    QSpinBox       *reacquireN_ = nullptr;
+    QCheckBox      *jointPnpEnable_ = nullptr;   // 联合角点 PnP 开关（第二批）
+    QDoubleSpinBox *jointEpsPx_ = nullptr, *rJumpMaxDeg_ = nullptr;
     QDoubleSpinBox *quadDec_ = nullptr;
     QSpinBox       *nThreads_ = nullptr;
     QComboBox      *refineEdges_ = nullptr;
@@ -89,19 +96,20 @@ private:
     // ── 串口连接参数（下次开始检测生效）──
     QCheckBox   *serialEnable_  = nullptr;   // 串口总开关的唯一入口（不持久化）
     QComboBox   *serialPort_    = nullptr;   // data = "auto" 或 "COMx"
-    QComboBox   *serialBaud_    = nullptr;   // data = int 波特率
     QPushButton *refreshPortsBtn_ = nullptr;
-
-    // ── 定点量测下行（MSG_POSE_FEEDBACK，可运行中热更）──
-    QCheckBox      *poseEnable_ = nullptr;
 
     // ── PID（视觉制导，可运行中热更）──
     QCheckBox      *pidEnable_ = nullptr;    QWidget        *pidBody_ = nullptr;   // 参数容器：未勾选时整体灰化
     QLabel         *pidHint_ = nullptr;   // 映射/未启用 说明，随勾选切换
     QDoubleSpinBox *pidStandoff_ = nullptr, *pidFade_ = nullptr, *pidVelLimit_ = nullptr;
+    QSpinBox       *pidMinTags_ = nullptr;   // 制导闸门：内点标签数下限
     QDoubleSpinBox *rollKp_=nullptr,*rollKi_=nullptr,*rollKd_=nullptr,*rollLim_=nullptr;
     QDoubleSpinBox *pitchKp_=nullptr,*pitchKi_=nullptr,*pitchKd_=nullptr,*pitchLim_=nullptr;
     QDoubleSpinBox *yawKp_=nullptr,*yawKi_=nullptr,*yawKd_=nullptr,*yawLim_=nullptr;
+
+    // 高级区默认折叠：控制整定与视觉算法维护不占用日常操作界面。
+    QToolButton *controlAdvancedBtn_ = nullptr, *visionAdvancedBtn_ = nullptr;
+    QWidget *controlAdvancedBody_ = nullptr, *visionAdvancedBody_ = nullptr;
 
     QPushButton *applyBtn_ = nullptr;
     QPushButton *restoreBtn_ = nullptr;

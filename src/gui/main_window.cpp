@@ -17,12 +17,13 @@
 #include <QPainter>
 #include <QPolygon>
 #include <QIcon>
+#include <algorithm>
 #include <chrono>
 #include <QStackedWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QButtonGroup>
-#include <QSplitter>
+#include <QTimer>
 
 #include "device_picker_dialog.h"
 #include "device_store.h"
@@ -31,7 +32,6 @@
 #include "monitor_page.h"
 #include "pose_3d_widget.h"
 #include "qt_meta_types.h"
-#include "flight_view.h"
 
 // ─── Icon helper — flat linear glyphs drawn on a pixmap (no system media icons) ──
 namespace {
@@ -92,6 +92,17 @@ MainWindow::MainWindow(QWidget* parent)
     setupWorker();
     loadSettings();
     applyTheme();
+
+    // 空闲时也刷新端口提示；否则 USB 插拔后状态栏会一直显示启动时的枚举结果。
+    auto* portHintTimer = new QTimer(this);
+    portHintTimer->setInterval(2500);
+    connect(portHintTimer, &QTimer::timeout, this, [this]() {
+        if (lastState_ == DetectionStatus::Idle) {
+            DetectionStatus idle;
+            renderSerialState(idle);
+        }
+    });
+    portHintTimer->start();
 
     // Ops shortcut: launch straight into the flight monitor (--flight).
     if (QCoreApplication::arguments().contains("--flight"))
@@ -158,7 +169,7 @@ void MainWindow::setupUi()
     // Left rail — the two tool pages (参数 / 串口)
     auto* rail = new QWidget;
     rail->setObjectName("rail");
-    rail->setFixedWidth(84);
+    rail->setFixedWidth(100);
     auto* railLay = new QVBoxLayout(rail);
     railLay->setContentsMargins(10, 12, 10, 12);
     railLay->setSpacing(6);
@@ -215,79 +226,17 @@ void MainWindow::setupUi()
     debugH->addWidget(rightCol, 1);
     modeStack_->addWidget(debugPage);
 
-    // ─────────────── Flight page (index 1) — rail + monitor/data stack ─
-    auto* flightPage = new QWidget;
-    auto* flightH = new QHBoxLayout(flightPage);
-    flightH->setContentsMargins(0, 0, 0, 0);
-    flightH->setSpacing(0);
-
-    auto* fRail = new QWidget;
-    fRail->setObjectName("rail");
-    fRail->setFixedWidth(84);
-    auto* fRailLay = new QVBoxLayout(fRail);
-    fRailLay->setContentsMargins(10, 12, 10, 12);
-    fRailLay->setSpacing(6);
-
-    auto addFlightBtn = [&](const QString& text, QPushButton** out) {
-        auto* b = new QPushButton(text);
-        b->setObjectName("railBtn");
-        b->setCursor(Qt::PointingHandCursor);
-        b->setCheckable(true);
-        if (out) *out = b;
-        fRailLay->addWidget(b);
-        return b;
-    };
-    auto* fGrp = new QButtonGroup(this);
-    fGrp->setExclusive(true);
-    addFlightBtn("实时监控", &flightRail_[0]);
-    addFlightBtn("数据显示", &flightRail_[1]);
-    for (int i = 0; i < 2; i++) {
-        fGrp->addButton(flightRail_[i]);
-        connect(flightRail_[i], &QPushButton::clicked, this, [this, i]() { setFlightView(i); });
-    }
-    fRailLay->addStretch(1);
-    // 飞行 rail 不设「参数」入口：飞行视图是只读监视，要改参数回调试模式
-    // （Ctrl+1 → rail「参数」页；运行中 PID 照样可热更）。
-
-    auto* fRight = new QWidget(flightPage);
-    auto* fRightLay = new QVBoxLayout(fRight);
-    fRightLay->setContentsMargins(0, 0, 0, 0);
-    fRightLay->setSpacing(0);
-
-    flightStack_ = new QStackedWidget(flightPage);
-    flightMonitor_ = new MonitorPage(flightStack_);
+    // ─────────────── Flight page (index 1) — real-time monitor only ───
+    flightMonitor_ = new MonitorPage(modeStack_);
     flightPose3D_ = flightMonitor_->pose();
     flightCamPiP_ = flightMonitor_->pip();
-    flightStack_->addWidget(flightMonitor_);   // index 0 — 实时监控
-
-    // 数据显示: 左 = 目标数据卡片(FlightView)，右 = 串口收发
-    auto* dataPage = new QWidget(flightStack_);
-    auto* dataLay = new QHBoxLayout(dataPage);
-    dataLay->setContentsMargins(0, 0, 0, 0);
-    dataLay->setSpacing(0);
-    flightView_ = new FlightView(dataPage);       // no PiP attached anymore
-    flightSerialPanel_ = new SerialPanel(dataPage);
-    auto* split = new QSplitter(Qt::Horizontal, dataPage);
-    split->addWidget(flightView_);
-    split->addWidget(flightSerialPanel_);
-    split->setChildrenCollapsible(false);
-    split->setStretchFactor(0, 5);
-    split->setStretchFactor(1, 4);
-    dataLay->addWidget(split, 1);
-    flightStack_->addWidget(dataPage);            // index 1 — 数据显示
-
-    fRightLay->addWidget(flightStack_, 1);
-    flightH->addWidget(fRail);
-    flightH->addWidget(fRight, 1);
-    modeStack_->addWidget(flightPage);
+    modeStack_->addWidget(flightMonitor_);
 
     modeStack_->setCurrentIndex(0);   // default Debug view
     rootLayout->addWidget(modeStack_, 1);
 
     railView_[0]->setChecked(true);   // default: 参数
     setDebugView(0);
-    flightRail_[0]->setChecked(true); // default: 实时监控
-    setFlightView(0);
 
     // ── Status bar — flat bar ────────────────────────────────────────
     statusBar()->setObjectName("statusBar");
@@ -344,7 +293,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     row->setAlignment(Qt::AlignVCenter);
 
     // ── LIVE indicator ──────────────────────────────────────────────
-    sysLiveLabel_ = new QLabel("● LIVE");
+    sysLiveLabel_ = new QLabel("● IDLE");
     sysLiveLabel_->setObjectName("sysLiveIdle");  // starts idle
     sysLiveLabel_->setToolTip("运行状态：● LIVE = 检测中 · ● IDLE = 待机");
     row->addWidget(sysLiveLabel_);
@@ -396,8 +345,8 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     auto makeBtn = [&](const QString& text, const QString& objName) {
         auto* btn = new QPushButton(text);
         btn->setObjectName(objName);
-        btn->setFixedHeight(24);
-        btn->setMinimumWidth(48);
+        btn->setFixedHeight(34);
+        btn->setMinimumWidth(68);
         btn->setCursor(Qt::PointingHandCursor);
         return btn;
     };
@@ -522,6 +471,17 @@ void MainWindow::applySettingsValues()
     if (worker_)
         QMetaObject::invokeMethod(worker_, "updateFilterConfig",
             Qt::QueuedConnection, Q_ARG(FilterConfig, workFilter_));
+    if (statusHintLabel_)
+        statusHintLabel_->setText(lastState_ != DetectionStatus::Idle
+            ? "✓ 已应用：PID/速度滤波/量测开关立即生效；检测、串口与协议版本下次开始生效"
+            : (enableSerial_
+                ? "✓ 参数已应用；飞控下行将在下次开始检测时启用，请核对端口与 AUX1 授权"
+                : "✓ 参数已应用；飞控下行未启用"));
+    if (lastState_ == DetectionStatus::Idle) {
+        DetectionStatus idle;
+        renderSerialState(idle);
+        forwardSerialPanels(idle);
+    }
 }
 
 void MainWindow::refreshSettingsWidget()
@@ -544,12 +504,8 @@ void MainWindow::setupWorker()
     connect(worker_, &DetectionWorker::detectionDataReady, this, &MainWindow::onDetectionData);
     connect(worker_, &DetectionWorker::statusChanged,      this, &MainWindow::onStatusChanged);
     connect(worker_, &DetectionWorker::errorOccurred,      this, &MainWindow::onDetectionError);
-    // Both serial monitors (调试串口页 + 飞行数据显示页) follow the same
-    // detection traffic; each panel only logs when visible.
+    // The debug serial monitor follows detection traffic when visible.
     connect(worker_, &DetectionWorker::serialTraffic, serialPanel_, &SerialPanel::followTraffic);
-    if (flightSerialPanel_)
-        connect(worker_, &DetectionWorker::serialTraffic,
-                flightSerialPanel_, &SerialPanel::followTraffic);
 
     // Embedded settings page (调试「参数」) — same write-back as the dialog.
     if (settingsWiz_)
@@ -684,8 +640,7 @@ void MainWindow::onDetectionData(const DetectionSnapshot& snapshot)
 
     if (pose3D_)       pose3D_->updatePose(snapshot);   // debug PIP 3D
     if (flightPose3D_) flightPose3D_->updatePose(snapshot);  // 飞行监控 3D
-    if (flightView_)
-        flightView_->updateDetection(snapshot);   // 数据显示 stays live even when hidden
+    if (flightMonitor_) flightMonitor_->updateDetection(snapshot);
 }
 
 void MainWindow::onFrameReady(const QImage& frame)
@@ -735,11 +690,10 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
             // 会话结束 — 复位数据面，避免下一个视频"继承"上一段的量
             if (pose3D_)       pose3D_->resetScene();
             if (flightPose3D_) flightPose3D_->resetScene();
+            if (flightMonitor_) flightMonitor_->clear();
             if (videoWidgetA_) videoWidgetA_->clear();
             if (flightCamPiP_) flightCamPiP_->clear();
-            if (flightView_)   flightView_->clear();
             if (serialPanel_)       serialPanel_->clearLogs();
-            if (flightSerialPanel_) flightSerialPanel_->clearLogs();
 
             // 解锁调试参数编辑
             if (settingsWiz_) settingsWiz_->setDetecting(false);
@@ -813,12 +767,11 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
         .arg(status.tagMaxRpe, 0, 'f', 1));
     applyStatusTier(tagQtyLabel_, "statusTagQty", rpeTier);
 
-    // Serial link — tri-state feedback in the system bar + both serial panels
+    // Serial link — tri-state feedback in the system bar and debug serial panel
     renderSerialState(status);
     forwardSerialPanels(status);
 
-    if (flightView_)
-        flightView_->updateStatus(status);   // 数据显示 stays live even when hidden
+    if (flightMonitor_) flightMonitor_->updateStatus(status);
 }
 
 // 系统栏串口标签：三态（已连接 Ok / 重连中 Warn / 失败原因 Error / 停用中性）
@@ -840,23 +793,38 @@ void MainWindow::renderSerialState(const DetectionStatus& status)
                   .arg(QString::fromStdString(status.serialPort));
         if (!workFilter_.pid.enabled)
             txt += " · PID 未启用(无下行)";
+        sysSerialLabel_->setToolTip(QString("已连接端口：%1；TX 显示实际写入帧率。").arg(
+            QString::fromStdString(status.serialPort)));
         tier = "Ok";
         break;
     case DetectionStatus::LinkConnecting:
         txt = QString("串口 重连中(%1)").arg(status.serialRetryAttempt);
+        sysSerialLabel_->setToolTip("串口正在自动重连。");
         tier = "Warn";
         break;
     case DetectionStatus::LinkFailed:
         txt = QString("串口 %1").arg(QString::fromStdString(status.serialReason));
         if (status.serialRetrying && status.serialRetryAttempt > 0)
             txt += QString("·重试%1").arg(status.serialRetryAttempt);
+        sysSerialLabel_->setToolTip(QString("端口：%1；%2%3")
+            .arg(QString::fromStdString(status.serialPort),
+                 QString::fromStdString(status.serialReason),
+                 status.serialRetrying ? "；正在自动重连" : ""));
         tier = "Error";
         break;
     default:   // LinkIdle — 本次运行没启用串口，或检测已停止
         // 「启用串口」只在参数页、且运行中该组锁定 → enableSerial_ 与 worker 快照
         // 不可能在运行中不一致，故不需要"待生效"那套提示（曾经的菜单快捷开关已删）。
-        txt = (status.serialEnabled || enableSerial_) ? "串口 未连接" : "串口 未启用";
-        txt += serialPortHint();
+        txt = (status.serialEnabled || enableSerial_)
+            ? (lastState_ == DetectionStatus::Idle ? "串口 已启用 · 待开始" : "串口 未连接")
+            : "串口 未启用";
+        {
+            const QString hint = serialPortHint();
+            txt += hint.size() > 42
+                ? QString(" · 检测到 %1 个串口").arg(hint.count('/') + 1)
+                : hint;
+            sysSerialLabel_->setToolTip(QStringLiteral("串口三态：已连接 / 自动重连 / 失败。%1").arg(hint));
+        }
         break;
     }
     sysSerialLabel_->setText(txt);
@@ -883,7 +851,7 @@ QString MainWindow::serialPortHint()
     return detectedPortsText_;
 }
 
-// 转发检测串口链路状态给两个串口面板（跟随检测模式下显示）
+// 转发检测串口链路状态给调试串口面板（跟随检测模式下显示）
 void MainWindow::forwardSerialPanels(const DetectionStatus& status)
 {
     auto forward = [&](SerialPanel* p) {
@@ -899,7 +867,6 @@ void MainWindow::forwardSerialPanels(const DetectionStatus& status)
         }
     };
     forward(serialPanel_);
-    forward(flightSerialPanel_);
 }
 
 void MainWindow::setFlightMode(bool flight)
@@ -929,15 +896,6 @@ void MainWindow::setDebugView(int index)
         railView_[index]->setChecked(true);
 }
 
-void MainWindow::setFlightView(int index)
-{
-    if (index < 0 || index > 1 || !flightStack_)
-        return;
-    flightStack_->setCurrentIndex(index);
-    if (flightRail_[index])
-        flightRail_[index]->setChecked(true);
-}
-
 void MainWindow::onDetectionError(const QString& msg)
 {
     QMessageBox::warning(this, "检测错误", msg);
@@ -958,7 +916,7 @@ void MainWindow::saveSettings()
     s.setValue("detectThreads",  detectThreads_);
     s.setValue("detectEdges",    detectEdges_);
     s.setValue("serialPort",     serialPort_);
-    s.setValue("serialBaud",     serialBaud_);
+    s.remove("serialBaud"); // 工程链路契约固定 115200，不再保留可漂移的历史值
 
     // Filter working params — survive restarts (config file stays the factory baseline)
     s.setValue("filterAlphaMin",     workFilter_.alpha_min);
@@ -970,28 +928,38 @@ void MainWindow::saveSettings()
     s.setValue("filterMaxRpe",       workFilter_.max_rpe);
     s.setValue("filterRoiMargin",    workFilter_.roi_margin);
     s.setValue("filterRoiFfInterval", workFilter_.roi_full_frame_interval);
+    s.setValue("filterGateEnabled",   workFilter_.gate_enabled);
+    s.setValue("filterGateSlackM",    workFilter_.gate_slack_m);
+    s.setValue("filterGateK",         workFilter_.gate_k);
+    s.setValue("filterReacquireN",    workFilter_.reacquire_n);
+    s.setValue("filterJointPnpEnabled", workFilter_.joint_pnp_enabled);
+    s.setValue("filterJointEpsPx",      workFilter_.joint_solve_eps_px);
+    s.setValue("filterRJumpMaxDeg",     workFilter_.r_jump_max_deg);
 
     // PID (视觉制导)
     s.setValue("pidEnabled",   workFilter_.pid.enabled);
     s.setValue("pidStandoff",  workFilter_.pid.standoff_m);
     s.setValue("pidFadeDegPerS", workFilter_.pid.fade_deg_per_s);
     s.setValue("pidVelLimitMps", workFilter_.pid.vel_limit_mps);
+    s.setValue("pidMinTags",    workFilter_.pid.min_tags);
     s.setValue("pidRollKp",    workFilter_.pid.roll.kp);
     s.setValue("pidRollKi",    workFilter_.pid.roll.ki);
     s.setValue("pidRollKd",    workFilter_.pid.roll.kd);
-    s.setValue("pidRollLim",   workFilter_.pid.roll.out_limit_deg);
+    s.setValue("pidRollLim",   workFilter_.pid.roll.out_limit);
     s.setValue("pidPitchKp",   workFilter_.pid.pitch.kp);
     s.setValue("pidPitchKi",   workFilter_.pid.pitch.ki);
     s.setValue("pidPitchKd",   workFilter_.pid.pitch.kd);
-    s.setValue("pidPitchLim",  workFilter_.pid.pitch.out_limit_deg);
+    s.setValue("pidPitchLim",  workFilter_.pid.pitch.out_limit);
     s.setValue("pidYawKp",     workFilter_.pid.yaw.kp);
     s.setValue("pidYawKi",     workFilter_.pid.yaw.ki);
     s.setValue("pidYawKd",     workFilter_.pid.yaw.kd);
-    s.setValue("pidYawLim",    workFilter_.pid.yaw.out_limit_deg);
+    s.setValue("pidYawLim",    workFilter_.pid.yaw.out_limit);
 
-    // 定点量测帧开关（MSG_POSE_FEEDBACK）：与 PID 同属"运行配置"，也必须持久化 ——
-    // 只读配置文件不存的话，重启后静默回到 filter_config.txt 的值，用户页面上的勾选被吞。
-    s.setValue("poseFeedbackEnabled", workFilter_.pose_feedback_enabled);
+    // 当前软硬件组合固定使用 V3；v5 没有 MSG_POSE_FEEDBACK 消费方。
+    // 删除旧版本可选项，避免隐藏设置继续影响后台。
+    s.remove("poseFeedbackEnabled");
+    s.remove("guidanceV2Enabled");
+    s.remove("guidanceV3Enabled");
 }
 
 void MainWindow::loadSettings()
@@ -1007,7 +975,7 @@ void MainWindow::loadSettings()
     detectThreads_  = s.value("detectThreads",  2).toInt();
     detectEdges_    = s.value("detectEdges",    1).toInt();
     serialPort_     = s.value("serialPort",     QString("auto")).toString();
-    serialBaud_     = s.value("serialBaud",     57600).toInt();
+    serialBaud_     = 115200;
 
     // Restore filter working params (default to the factory baseline read earlier)
     workFilter_.alpha_min  = s.value("filterAlphaMin",     workFilter_.alpha_min).toDouble();
@@ -1020,28 +988,48 @@ void MainWindow::loadSettings()
     workFilter_.roi_margin = s.value("filterRoiMargin",    workFilter_.roi_margin).toDouble();
     workFilter_.roi_full_frame_interval = s.value("filterRoiFfInterval",
                                                   workFilter_.roi_full_frame_interval).toInt();
+    workFilter_.gate_enabled = s.value("filterGateEnabled", workFilter_.gate_enabled).toBool();
+    workFilter_.gate_slack_m = s.value("filterGateSlackM",  workFilter_.gate_slack_m).toDouble();
+    workFilter_.gate_k       = s.value("filterGateK",       workFilter_.gate_k).toDouble();
+    workFilter_.reacquire_n  = s.value("filterReacquireN",  workFilter_.reacquire_n).toInt();
+    workFilter_.joint_pnp_enabled  = s.value("filterJointPnpEnabled", workFilter_.joint_pnp_enabled).toBool();
+    workFilter_.joint_solve_eps_px = s.value("filterJointEpsPx",      workFilter_.joint_solve_eps_px).toDouble();
+    workFilter_.r_jump_max_deg     = s.value("filterRJumpMaxDeg",     workFilter_.r_jump_max_deg).toDouble();
 
     // PID (视觉制导) — 缺省回落到 config/filter_config.txt 基线
     workFilter_.pid.enabled = s.value("pidEnabled",  workFilter_.pid.enabled).toBool();
     workFilter_.pid.standoff_m = s.value("pidStandoff", workFilter_.pid.standoff_m).toDouble();
     workFilter_.pid.fade_deg_per_s = s.value("pidFadeDegPerS", workFilter_.pid.fade_deg_per_s).toDouble();
     workFilter_.pid.vel_limit_mps = s.value("pidVelLimitMps", workFilter_.pid.vel_limit_mps).toDouble();
+    workFilter_.pid.min_tags = s.value("pidMinTags", workFilter_.pid.min_tags).toInt();
     workFilter_.pid.roll.kp  = s.value("pidRollKp",  workFilter_.pid.roll.kp).toDouble();
     workFilter_.pid.roll.ki  = s.value("pidRollKi",  workFilter_.pid.roll.ki).toDouble();
     workFilter_.pid.roll.kd  = s.value("pidRollKd",  workFilter_.pid.roll.kd).toDouble();
-    workFilter_.pid.roll.out_limit_deg = s.value("pidRollLim", workFilter_.pid.roll.out_limit_deg).toDouble();
+    workFilter_.pid.roll.out_limit = s.value("pidRollLim", workFilter_.pid.roll.out_limit).toDouble();
     workFilter_.pid.pitch.kp = s.value("pidPitchKp", workFilter_.pid.pitch.kp).toDouble();
     workFilter_.pid.pitch.ki = s.value("pidPitchKi", workFilter_.pid.pitch.ki).toDouble();
     workFilter_.pid.pitch.kd = s.value("pidPitchKd", workFilter_.pid.pitch.kd).toDouble();
-    workFilter_.pid.pitch.out_limit_deg = s.value("pidPitchLim", workFilter_.pid.pitch.out_limit_deg).toDouble();
+    workFilter_.pid.pitch.out_limit = s.value("pidPitchLim", workFilter_.pid.pitch.out_limit).toDouble();
     workFilter_.pid.yaw.kp   = s.value("pidYawKp",   workFilter_.pid.yaw.kp).toDouble();
     workFilter_.pid.yaw.ki   = s.value("pidYawKi",   workFilter_.pid.yaw.ki).toDouble();
     workFilter_.pid.yaw.kd   = s.value("pidYawKd",   workFilter_.pid.yaw.kd).toDouble();
-    workFilter_.pid.yaw.out_limit_deg = s.value("pidYawLim", workFilter_.pid.yaw.out_limit_deg).toDouble();
+    workFilter_.pid.yaw.out_limit = s.value("pidYawLim", workFilter_.pid.yaw.out_limit).toDouble();
 
-    // 定点量测帧开关 — 缺省回落到 config/filter_config.txt 基线（同 PID）
-    workFilter_.pose_feedback_enabled = s.value("poseFeedbackEnabled",
-        workFilter_.pose_feedback_enabled).toBool();
+    // 旧版本曾把 PC 外环限幅保存为 30°。首次阶段只允许小角度修正；加载持久设置时
+    // 同样执行 UI 的工作包线，防止旧注册表值绕过新界面直接用于飞行。
+    workFilter_.pid.roll.out_limit = std::clamp(workFilter_.pid.roll.out_limit, 0.5, 10.0);
+    workFilter_.pid.pitch.out_limit = std::clamp(workFilter_.pid.pitch.out_limit, 0.5, 10.0);
+    const double sharedTiltLimit = std::min(workFilter_.pid.roll.out_limit,
+                                            workFilter_.pid.pitch.out_limit);
+    workFilter_.pid.roll.out_limit = sharedTiltLimit;
+    workFilter_.pid.pitch.out_limit = sharedTiltLimit;
+    workFilter_.pid.yaw.out_limit = std::clamp(workFilter_.pid.yaw.out_limit, 1.0, 45.0);
+    workFilter_.pid.yaw.ki = 0.0; // 当前无偏航积分整定流程
+    workFilter_.pid.yaw.kd = 0.0; // 当前融合不提供角速度，D 项没有有效输入
+
+    workFilter_.pose_feedback_enabled = false;
+    workFilter_.guidance_v2_enabled = true;
+    workFilter_.guidance_v3_enabled = true;
 
     // Menu toggles must reflect the restored state (fixes stale checkmarks)
     if (csvToggleAction_)    csvToggleAction_->setChecked(enableCsv_);

@@ -72,8 +72,8 @@ QMenu::separator {
 QWidget#systemBar {
 	background-color: #0C131A;
 	border-bottom: 1px solid #222C37;
-	min-height: 30px;
-	max-height: 30px;
+	min-height: 48px;
+	max-height: 48px;
 }
 QLabel#sysLive {
 	color: #34D399; font-size: 9pt; font-weight: 700;
@@ -176,10 +176,10 @@ QPushButton#applyButton:focus   { border: 1px solid #FFFFFF; }
 QPushButton#actionBtn {
 	border: 1px solid #2E3B47;
 	border-radius: 6px;
-	padding: 2px 14px;
+	padding: 4px 14px;
 	background-color: #1A242E;
 	color: #FFFFFF; font-size: 11pt; font-weight: 600;
-	min-width: 64px; min-height: 24px;
+	min-width: 68px; min-height: 34px;
 }
 QPushButton#actionBtn:hover {
 	background-color: #24303D;
@@ -350,13 +350,61 @@ QWidget#rail {
 }
 QPushButton#railBtn {
 	border: none; border-radius: 6px;
-	padding: 9px 4px;
+	padding: 13px 4px;
+	min-height: 24px;
 	background: transparent;
 	color: #93A3B3; font-size: 9pt; font-weight: 600;
 }
 QPushButton#railBtn:hover   { background-color: #1A242E; color: #FFFFFF; }
 QPushButton#railBtn:pressed { background-color: #24303D; color: #FFFFFF; }
 QPushButton#railBtn:checked { background-color: #2E3B47; color: #FFFFFF; font-weight: 700; }
+
+/* ─── Flight monitor: compact mission data beside the existing 3D view ── */
+QWidget#monitorScene {
+	background-color: #121A22;
+	border: 1px solid #2E3B47;
+	border-radius: 10px;
+}
+QWidget#monitorPip {
+	border: 1px solid #607583;
+	border-radius: 6px;
+}
+QWidget#monitorSidebar {
+	background-color: #151E26;
+	border: 1px solid #2E3B47;
+	border-radius: 10px;
+}
+QLabel#monitorTitle { color: #FFFFFF; font-size: 16pt; font-weight: 700; }
+QLabel#monitorSection { color: #C6D0DA; font-size: 9pt; font-weight: 700; padding-top: 5px; }
+QLabel#monitorMeta { color: #C6D0DA; font-size: 9pt; }
+QLabel#monitorNote { color: #93A3B3; font-size: 8pt; }
+QWidget#monitorMetric {
+	background-color: #1A242E;
+	border: 1px solid #2E3B47;
+	border-radius: 7px;
+}
+QLabel#monitorCaption { color: #C6D0DA; font-size: 10pt; font-weight: 600; }
+QLabel#monitorValue {
+	color: #FFFFFF; font-family: "Consolas", "Microsoft YaHei UI";
+	font-size: 16pt; font-weight: 700;
+}
+QLabel#monitorValueDim {
+	color: #93A3B3; font-family: "Consolas", "Microsoft YaHei UI";
+	font-size: 16pt; font-weight: 700;
+}
+QLabel#monitorStateOk {
+	background-color: #34D399; color: #082616; border-radius: 7px; font-weight: 800;
+}
+QLabel#monitorStateWarn {
+	background-color: #FBBF24; color: #3A2400; border-radius: 7px; font-weight: 800;
+}
+QLabel#monitorStateError {
+	background-color: #F87171; color: #2A0707; border-radius: 7px; font-weight: 800;
+}
+QLabel#monitorStateNeutral {
+	background-color: #25313A; color: #C6D0DA;
+	border: 1px solid #3A4753; border-radius: 7px; font-weight: 700;
+}
 
 /* ─── Debug view — serial monitor panel ───────────────────────────── */
 QWidget#serialPanel {

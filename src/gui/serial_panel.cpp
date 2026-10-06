@@ -55,11 +55,13 @@ SerialPanel::SerialPanel(QWidget* parent)
     mono.setPixelSize(11);
 
     auto tx = makeView("TX (hex)", mono);
-    auto rx = makeView("RX", mono);
+    auto rx = makeView("RX (hex / ASCII)", mono);
     txView_ = tx.second;
     rxView_ = rx.second;
-    tx.first->setToolTip("发送给飞控的目标姿态角帧 MSG_GUIDANCE_TARGET（roll/pitch/yaw 指令, hex）。");
-    rx.first->setToolTip("从飞控接收的原始字节（IMU 上行 I:ax,ay,az,gx,gy,gz，预留未消费）。");
+    tx.first->setToolTip("发送给飞控的帧（制导默认 V3 29B；兼容 V2 21B / V1 13B；位姿量测 30B，hex）。"
+                         "roll/pitch 是目标姿态角，V2/V3 yaw 是目标角速率；V1 yaw 固定为 0。");
+    rx.first->setToolTip("从飞控接收的原始字节，以十六进制和可打印 ASCII 同时显示。协议里没有 PC 需要的上行消息，故只透传显示、不做解析"
+                         "（若走 nRF24 单向链路，这里不会有任何内容）。");
 
     auto* logs = new QHBoxLayout;
     logs->setSpacing(8);
@@ -79,8 +81,17 @@ void SerialPanel::followTraffic(const QString& txHex, const QString& rxText)
         appendTo(txView_, "[TX] " + txHex, 40);
         lastTx_ = txHex;
     }
-    if (!rxText.isEmpty())
-        appendTo(rxView_, QString::fromLatin1(rxText.toLatin1()), 200);
+    if (!rxText.isEmpty()) {
+        const QByteArray bytes = rxText.toLatin1();
+        QString ascii;
+        ascii.reserve(bytes.size());
+        for (const char ch : bytes) {
+            const unsigned char byte = static_cast<unsigned char>(ch);
+            ascii += byte >= 0x20 && byte <= 0x7e ? QChar(byte) : QChar('.');
+        }
+        appendTo(rxView_, QString("[RX] %1  |  %2")
+            .arg(QString::fromLatin1(bytes.toHex(' ').toUpper()), ascii), 200);
+    }
 }
 
 // ─── Detection-link feedback (跟随检测) ─────────────────────────────
@@ -100,7 +111,7 @@ void SerialPanel::setFollowLink(bool connected, bool retrying, int attempt,
 void SerialPanel::setFollowIdle(bool enableSerial)
 {
     followShowIdle_ = true;
-    followIdleText_ = enableSerial ? "跟随检测 · 未运行" : "串口未启用（参数页勾选「启用串口」）";
+    followIdleText_ = enableSerial ? "跟随检测 · 未运行" : "飞控下行未启用（参数页勾选「启用飞控下行」）";
     renderState();
 }
 

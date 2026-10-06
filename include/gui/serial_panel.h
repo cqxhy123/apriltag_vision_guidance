@@ -9,7 +9,7 @@ class QLabel;
 
 // Persistent serial monitor (跟随检测 only) — mirrors the live MSG_GUIDANCE_TARGET TX
 // (hex) + RX bytes emitted by the DetectionWorker (no own port). Used as the
-// 调试「串口」tool page and the right half of 飞行「数据显示」.
+// 调试「串口」tool page.
 // The state line below the header reflects the DETECTION link, fed by
 // MainWindow via setFollowLink / setFollowIdle.
 class SerialPanel : public QWidget
