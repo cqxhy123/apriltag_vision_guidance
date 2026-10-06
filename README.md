@@ -2,11 +2,20 @@
 
 Windows 地面站程序。通过摄像头或视频识别 AprilTag，显示相对位置、姿态和视觉制导输出。提供**调试模式**和**飞行模式**；飞行模式只显示实时监控。
 
+![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
+![Qt 6.8.2](https://img.shields.io/badge/Qt-6.8.2-41CD52?logo=qt&logoColor=white)
+![OpenCV ≥4.5](https://img.shields.io/badge/OpenCV-%E2%89%A54.5-5C3EE8?logo=opencv&logoColor=white)
+![AprilTag3 ≥3.4](https://img.shields.io/badge/AprilTag3-%E2%89%A53.4-1B72E8)
+![CMake ≥3.21](https://img.shields.io/badge/CMake-%E2%89%A53.21-064F8C?logo=cmake&logoColor=white)
+
 ## 获取与安装
 
-- **直接使用程序**：收到便携版 ZIP 后完整解压，或运行安装包。不要只复制 `.exe`。
+- **直接使用程序**：下载便携版 ZIP 并完整解压，或运行安装包。不要只复制 `.exe`。
 - **使用源码**：按[源码构建与打包说明](docs/build_and_distribution.md)安装依赖并编译。
-- 每个摄像头首次使用时都需要建立设备登记并完成标定。标定数据保存在程序旁的 `calibration/` 目录。
+- 每台电脑、每个摄像头首次使用时，都需要建立设备登记并完成标定。标定数据保存在程序旁的 `calibration/` 目录。
+
+源码构建需要 **MSVC 2022、Qt 6.8.2（Widgets / OpenGLWidgets）、OpenCV ≥ 4.5、AprilTag3 ≥ 3.4 和 CMake ≥ 3.21**。便携版或安装包已包含所需运行库，无需另装这些开发依赖。
 
 ## 首次使用
 
