@@ -11,7 +11,7 @@ Windows 地面站程序。通过摄像头或视频识别 AprilTag，显示相对
 
 ## 获取与安装
 
-- **直接使用程序**：下载便携版 ZIP 并完整解压，或运行安装包。不要只复制 `.exe`。
+- **直接使用程序**：从 [Releases](https://github.com/cqxhy123/apriltag_vision_guidance/releases/latest) 下载便携版 ZIP 并完整解压。不要只复制 `.exe`。
 - **使用源码**：按[源码构建与打包说明](docs/build_and_distribution.md)安装依赖并编译。
 - 每台电脑、每个摄像头首次使用时，都需要建立设备登记并完成标定。标定数据保存在程序旁的 `calibration/` 目录。
 

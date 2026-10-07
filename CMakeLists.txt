@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apriltag_vision_guidance VERSION 2.0 LANGUAGES CXX)
+project(apriltag_vision_guidance VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,6 +117,8 @@ include(GNUInstallDirs)
 
 # Install exe → staging/
 install(TARGETS apriltag_vision_guidance RUNTIME DESTINATION .)
+install(FILES README.md DESTINATION .)
+install(DIRECTORY docs/ DESTINATION docs)
 
 # Deploy Qt / OpenCV / VC++ runtime DLLs at install time.
 install_windows_runtime(apriltag_vision_guidance)
