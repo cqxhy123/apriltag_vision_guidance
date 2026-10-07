@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QAbstractSpinBox>
 #include <QShortcut>
+#include <QSignalBlocker>
 
 CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidget* parent)
     : QWidget(parent), initialDeviceKey_(deviceKey)
@@ -162,6 +163,10 @@ void CalibrationWizardWidget::setActive(bool active)
     if (captureShortcut_) captureShortcut_->setEnabled(active);
     if (active) {
         populateDevices();                 // 登记表可能已变化：每次激活都重刷
+        if (!camerasPopulated_) {
+            populateCameras();
+            camerasPopulated_ = true;
+        }
         // 选定目标：外部指定 > 当前选择 > 上次使用
         std::string want = !targetKey_.isEmpty() ? targetKey_.toStdString()
             : (!initialDeviceKey_.isEmpty() ? initialDeviceKey_.toStdString()
@@ -171,17 +176,11 @@ void CalibrationWizardWidget::setActive(bool active)
             if (deviceCombo_->itemData(i).toString().toStdString() == want) { pick = i; break; }
         }
         if (pick < 0 && deviceCombo_->count() > 0) pick = 0;
-        if (deviceCombo_->count() > 0 && deviceCombo_->currentIndex() != pick)
-            deviceCombo_->setCurrentIndex(pick);    // 触发 onDeviceChanged
-        else
-            onDeviceChanged(deviceCombo_->currentIndex());
-
-        if (!camerasPopulated_) {
-            populateCameras();
-            camerasPopulated_ = true;
+        if (deviceCombo_->count() > 0) {
+            const QSignalBlocker blocker(deviceCombo_);
+            deviceCombo_->setCurrentIndex(pick);
         }
-        applyDeviceCamera();               // 相机下拉对齐到设备登记的索引
-        if (!previewRunning_) startPreview();
+        onDeviceChanged(pick);              // 相机下拉对齐到登记索引，只打开一次
     } else {
         stopPreview();
     }
@@ -237,6 +236,7 @@ void CalibrationWizardWidget::onDeviceChanged(int index)
     if (!active_) return;
     if (previewRunning_) stopPreview();
     applyDeviceCamera();
+    activeCamera_ = cameraCombo_->currentData().toInt();
     startPreview();
 }
 
@@ -255,6 +255,7 @@ void CalibrationWizardWidget::selectInitialCamera(int index)
     if (!cameraCombo_ || cameraCombo_->count() == 0) return;
     for (int i = 0; i < cameraCombo_->count(); i++) {
         if (cameraCombo_->itemData(i).toInt() == index) {
+            const QSignalBlocker blocker(cameraCombo_);
             cameraCombo_->setCurrentIndex(i);
             return;
         }
@@ -266,20 +267,11 @@ void CalibrationWizardWidget::selectInitialCamera(int index)
 void CalibrationWizardWidget::populateCameras()
 {
     cameraCombo_->clear();
+    // 已登记设备保存了相机索引。这里列出可选索引即可；逐个 VideoCapture
+    // 打开 0..10 会在 GUI 线程阻塞数秒，尤其是无线图传采集卡。
     for (int i = 0; i <= 10; i++) {
-        cv::VideoCapture cap(i);
-        if (cap.isOpened()) {
-            int w = (int)cap.get(cv::CAP_PROP_FRAME_WIDTH);
-            int h = (int)cap.get(cv::CAP_PROP_FRAME_HEIGHT);
-            cap.release();
-            QString label = QString("摄像头 %1").arg(i);
-            if (w > 0 && h > 0)
-                label += QString(" (%1x%2)").arg(w).arg(h);
-            cameraCombo_->addItem(label, i);
-        }
+        cameraCombo_->addItem(QString("摄像头索引 %1").arg(i), i);
     }
-    if (cameraCombo_->count() == 0)
-        cameraCombo_->addItem("(未找到摄像头)", -1);
 }
 
 void CalibrationWizardWidget::onCameraChanged(int /*index*/)
@@ -299,20 +291,7 @@ void CalibrationWizardWidget::startPreview()
     cap_ = new cv::VideoCapture(activeCamera_);
     if (!cap_->isOpened()) {
         delete cap_; cap_ = nullptr;
-        // 区分「探测到但打不开（被占用）」与「根本没探测到」两种原因
-        bool listed = false;
-        for (int i = 0; i < cameraCombo_->count(); i++) {
-            if (cameraCombo_->itemData(i).toInt() == activeCamera_) { listed = true; break; }
-        }
-        const bool anyCamera = cameraCombo_->count() > 0
-            && cameraCombo_->itemData(0).toInt() >= 0;
-        if (!anyCamera) {
-            previewLabel_->setText("未检测到可用摄像头。\n请连接摄像头后点「重试摄像头」。");
-        } else if (!listed) {
-            previewLabel_->setText(QString("摄像头 %1 探测不到\n（未连接或正被其他程序占用）。\n点「重试摄像头」重新探测。").arg(activeCamera_));
-        } else {
-            previewLabel_->setText(QString("摄像头 %1 无法打开\n（可能正被其他程序占用）。\n关闭占用方后点「重试摄像头」。").arg(activeCamera_));
-        }
+        previewLabel_->setText(QString("摄像头索引 %1 无法打开\n（未连接或正被其他程序占用）。\n检查索引或设备连接后点「重试摄像头」。").arg(activeCamera_));
         cameraRetryBtn_->setVisible(true);
         return;
     }
@@ -324,8 +303,11 @@ void CalibrationWizardWidget::startPreview()
         const CalibDevice* d = find_device(devs, targetKey_.toStdString());
         if (d && d->width > 0 && d->height > 0) { wantW = d->width; wantH = d->height; }
     }
-    cap_->set(cv::CAP_PROP_FRAME_WIDTH, wantW);
-    cap_->set(cv::CAP_PROP_FRAME_HEIGHT, wantH);
+    if ((int)cap_->get(cv::CAP_PROP_FRAME_WIDTH) != wantW
+        || (int)cap_->get(cv::CAP_PROP_FRAME_HEIGHT) != wantH) {
+        cap_->set(cv::CAP_PROP_FRAME_WIDTH, wantW);
+        cap_->set(cv::CAP_PROP_FRAME_HEIGHT, wantH);
+    }
     // 记录相机实际给出的采样尺寸（可能与请求不同）
     sampleW_ = (int)cap_->get(cv::CAP_PROP_FRAME_WIDTH);
     sampleH_ = (int)cap_->get(cv::CAP_PROP_FRAME_HEIGHT);
@@ -344,9 +326,7 @@ void CalibrationWizardWidget::startPreview()
 void CalibrationWizardWidget::onCameraRetry()
 {
     if (!active_) return;
-    // 摄像头可能已被释放或新插入：先重新探测列表，再尝试打开当前选择
-    populateCameras();
-    selectInitialCamera(activeCamera_);
+    // 只重试选中的设备，不扫描全部索引。
     startPreview();
 }
 
@@ -556,6 +536,9 @@ void CalibrationWizardWidget::onCompute()
 
     savedPath_ = calPath;
     statusLabel_->setText(QString("已保存到: %1").arg(calPath));
+    // 标定完成后预览不再需要相机。提前释放，避免用户点击「使用此标定」时
+    // 才同步关闭旧句柄，随后检测线程又马上打开同一台设备。
+    stopPreview();
 
     // Show retry button; the host (dialog wrapper) reacts to calibrationSaved.
     retryBtn_->setVisible(true);
@@ -586,6 +569,7 @@ void CalibrationWizardWidget::onRetry()
     computeBtn_->setEnabled(false);
 
     emit collectingReset();
+    if (active_ && !previewRunning_) startPreview();
 }
 
 // ─── QImage Conversion ────────────────────────────────────────────────

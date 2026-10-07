@@ -501,7 +501,7 @@ void MainWindow::setupWorker()
     worker_->moveToThread(workerThread_);
 
     connect(worker_, &DetectionWorker::frameReady,        this, &MainWindow::onFrameReady);
-    connect(worker_, &DetectionWorker::detectionDataReady, this, &MainWindow::onDetectionData);
+    connect(worker_, &DetectionWorker::uiFrameReady, this, &MainWindow::onUiFrameReady);
     connect(worker_, &DetectionWorker::statusChanged,      this, &MainWindow::onStatusChanged);
     connect(worker_, &DetectionWorker::errorOccurred,      this, &MainWindow::onDetectionError);
     // The debug serial monitor follows detection traffic when visible.
@@ -643,6 +643,13 @@ void MainWindow::onDetectionData(const DetectionSnapshot& snapshot)
     if (flightMonitor_) flightMonitor_->updateDetection(snapshot);
 }
 
+void MainWindow::onUiFrameReady(const DetectionSnapshot& snapshot, const DetectionStatus& status)
+{
+    onDetectionData(snapshot);
+    onStatusChanged(status);
+    if (worker_) worker_->uiUpdateAcknowledged();
+}
+
 void MainWindow::onFrameReady(const QImage& frame)
 {
     ScopedGuiCost _guiCost(&guiCostAccMs_);
@@ -710,8 +717,7 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
     }
     lastState_ = status.state;
 
-    // 结算上一帧的 GUI 线程耗时（frameReady + detectionData + status 三段之和）。
-    // 放在此处是因为 statusChanged 是本帧 worker 发出的最后一个 per-frame 信号；
+    // 结算视频帧、数据与状态槽耗时；绘制发生在 Qt paint 阶段，不计入此读数。
     // 本槽自身那点耗时算进下一轮（差一帧，对读数无意义）。
     guiCostEwmaMs_ = guiCostEwmaMs_ * 0.8 + guiCostAccMs_ * 0.2;
     guiCostAccMs_ = 0.0;

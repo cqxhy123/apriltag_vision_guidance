@@ -2,13 +2,33 @@
 
 #include <chrono>
 
+namespace {
+double elapsedMs(std::chrono::steady_clock::time_point from)
+{
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - from).count();
+}
+}
+
 CaptureThread::CaptureThread(int idx, int req_w, int req_h) {
+    camera_index_ = idx;
+    const auto openStart = std::chrono::steady_clock::now();
     opened_ = cap.open(idx);
-    if (opened_ && req_w > 0 && req_h > 0) {
-        cap.set(cv::CAP_PROP_FRAME_WIDTH, req_w);
-        cap.set(cv::CAP_PROP_FRAME_HEIGHT, req_h);
+    open_ms_ = elapsedMs(openStart);
+    if (!opened_) return;
+    const auto resolutionStart = std::chrono::steady_clock::now();
+    if (req_w > 0 && req_h > 0) {
+        // MSMF 的 set(W/H) 会重新协商媒体格式。设备本来就是目标分辨率时
+        // 不要再 set 一遍，否则图传采集卡可能卡在初始化/首帧阶段。
+        const int currentW = (int)cap.get(cv::CAP_PROP_FRAME_WIDTH);
+        const int currentH = (int)cap.get(cv::CAP_PROP_FRAME_HEIGHT);
+        if (currentW != req_w || currentH != req_h) {
+            cap.set(cv::CAP_PROP_FRAME_WIDTH, req_w);
+            cap.set(cv::CAP_PROP_FRAME_HEIGHT, req_h);
+        }
     }
     cacheProps();   // 读回实际生效分辨率（相机可能不认目标值）
+    resolution_ms_ = elapsedMs(resolutionStart);
     start();
 }
 
@@ -27,9 +47,14 @@ void CaptureThread::cacheProps() {
 }
 
 void CaptureThread::start() {
-    cap.set(cv::CAP_PROP_BUFFERSIZE, 1);        // 尽量只留最新帧，防止旧帧排队
-    cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 0.25);  // 手动曝光（DirectShow 约定 0.25=手动）
-    cap.set(cv::CAP_PROP_AUTO_WB, 0);
+    const auto controlsStart = std::chrono::steady_clock::now();
+    if (backend_ == "DSHOW") {
+        cap.set(cv::CAP_PROP_BUFFERSIZE, 1);
+        cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 0.25);  // DirectShow 约定 0.25=手动
+        cap.set(cv::CAP_PROP_AUTO_WB, 0);
+    }
+    controls_ms_ = elapsedMs(controlsStart);
+    first_frame_start_ = std::chrono::steady_clock::now();
     thr = std::thread([this] {
         auto t0 = std::chrono::steady_clock::now();
         int cnt = 0;
@@ -40,6 +65,8 @@ void CaptureThread::start() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
+            double pending = -1.0;
+            first_frame_ms_.compare_exchange_strong(pending, elapsedMs(first_frame_start_));
             const int64_t cap_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             {

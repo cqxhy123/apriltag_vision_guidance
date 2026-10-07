@@ -31,29 +31,13 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// 探测 0..10 中当前可打开的摄像头索引及原生分辨率。
-struct CamInfo { int index; int w; int h; };
-std::vector<CamInfo> probeCameras()
-{
-    std::vector<CamInfo> cams;
-    for (int i = 0; i <= 10; i++) {
-        cv::VideoCapture cap(i);
-        if (!cap.isOpened()) continue;
-        int w = (int)cap.get(cv::CAP_PROP_FRAME_WIDTH);
-        int h = (int)cap.get(cv::CAP_PROP_FRAME_HEIGHT);
-        cap.release();
-        cams.push_back({i, w > 0 ? w : 640, h > 0 ? h : 480});
-    }
-    return cams;
-}
-
-void fillCameraCombo(QComboBox* cb, const std::vector<CamInfo>& cams)
+// 设备是否可打开由检测线程在真正使用时验证。这里仅列索引，不在 GUI
+// 线程逐个打开潜在设备；无线图传采集卡的 open/release 可能阻塞很久。
+void fillCameraCombo(QComboBox* cb)
 {
     cb->clear();
-    for (const auto& c : cams)
-        cb->addItem(QString("摄像头 %1 (%2×%3)").arg(c.index).arg(c.w).arg(c.h), c.index);
-    if (cams.empty())
-        cb->addItem("(未找到摄像头)", -1);
+    for (int i = 0; i <= 10; ++i)
+        cb->addItem(QString("摄像头索引 %1").arg(i), i);
 }
 
 } // namespace
@@ -140,16 +124,9 @@ void DevicePickerDialog::rebuildList()
 {
     list_->blockSignals(true);
     list_->clear();
-    const auto cams = probeCameras();
-    auto isOnline = [&](int idx) {
-        for (const auto& c : cams) if (c.index == idx) return true;
-        return false;
-    };
-
     for (size_t i = 0; i < devs_.size(); i++) {
         const CalibDevice& d = devs_[i];
         const bool calib = deviceHasCalib(d.key);
-        const bool online = (d.camera >= 0) && isOnline(d.camera);
 
         QString name = QString::fromStdString(d.key);
         if (!d.note.empty())
@@ -158,8 +135,6 @@ void DevicePickerDialog::rebuildList()
         QString res = (d.width > 0 && d.height > 0)
             ? QString("%1×%2").arg(d.width).arg(d.height) : "原生";
         QString camTxt = d.camera < 0 ? "未绑定" : QString("摄像头%1").arg(d.camera);
-        if (d.camera >= 0)
-            camTxt += online ? " ●在线" : " ○离线";
 
         QString text = QString("%1\n   %2 · %3 · 标定%4")
             .arg(name, camTxt, res, calib ? "✓" : "✗");
@@ -271,12 +246,6 @@ void DevicePickerDialog::onBrowseVideo()
 
 void DevicePickerDialog::onNewDevice()
 {
-    const auto cams = probeCameras();
-    if (cams.empty()) {
-        QMessageBox::warning(this, "无摄像头", "未检测到可用的摄像头，无法新建设备。");
-        return;
-    }
-
     QDialog frm(this);
     frm.setWindowTitle("新建设备");
     auto* lay = new QVBoxLayout(&frm);
@@ -294,23 +263,15 @@ void DevicePickerDialog::onNewDevice()
     form->addRow("摄像头:", camCombo);
     form->addRow("工作分辨率:", resRow);
     lay->addLayout(form);
-    auto* hint = new QLabel("key 用英文/数字/下划线（如 wireless_rx），将作为标定文件名；备注仅用于显示。");
+    auto* hint = new QLabel("key 用英文/数字/下划线（如 wireless_rx），将作为标定文件名；摄像头索引在实际打开时验证。");
     hint->setObjectName("hintText"); hint->setWordWrap(true);
     lay->addWidget(hint);
 
-    const auto syncRes = [&](int camIdx) {
-        for (const auto& c : cams)
-            if (c.index == camIdx) { wSpin->setValue(c.w); hSpin->setValue(c.h); return; }
-    };
-    fillCameraCombo(camCombo, cams);
-    const int defIdx = cams[0].index;
+    fillCameraCombo(camCombo);
+    const int defIdx = 0;
     keyEdit->setText(QString("cam%1").arg(defIdx));
-    syncRes(defIdx);
-    connect(camCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            &frm, [&](int) {
-                if (camCombo->currentData().toInt() >= 0)
-                    syncRes(camCombo->currentData().toInt());
-            });
+    wSpin->setValue(640);
+    hSpin->setValue(480);
 
     CalibDevice nd;
     bool ready = false;
@@ -405,7 +366,6 @@ void DevicePickerDialog::onImport()
         stem = k.toStdString();
     }
 
-    const auto cams = probeCameras();
     QDialog frm(this);
     frm.setWindowTitle("导入标定文件");
     auto* lay = new QVBoxLayout(&frm);
@@ -429,7 +389,7 @@ void DevicePickerDialog::onImport()
     lay->addWidget(hint);
 
     const CalibDevice* existing = find_device(devs_, stem);
-    fillCameraCombo(camCombo, cams);
+    fillCameraCombo(camCombo);
     if (existing && existing->camera >= 0)
         for (int ci = 0; ci < camCombo->count(); ci++)
             if (camCombo->itemData(ci).toInt() == existing->camera) { camCombo->setCurrentIndex(ci); break; }

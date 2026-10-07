@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 
 #include "calibration.h"
 #include "coordinate.h"
@@ -33,6 +34,32 @@ static constexpr int kDisplayMinIntervalMs = 25;
 // 十几毫秒，先在 worker 侧缩到 ≤640 宽（INTER_AREA，缩小时质量最好），GUI 端就只剩
 // 一两毫秒。只影响显示副本 —— 检测/融合/制导/CSV 仍吃全分辨率帧。
 static constexpr int kDisplayMaxWidth = 640;
+
+static void appendCameraStartupLog(const std::string& path, int camera,
+                                   const CaptureThread& capture, bool firstFrame,
+                                   double stopMs = -1.0, double beforeOpenMs = -1.0)
+{
+    if (path.empty()) return;
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+    if (ec) return;
+    std::ofstream log(path, std::ios::app);
+    if (!log) return;
+    log << QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toStdString()
+        << " camera=" << camera << " backend=" << capture.backend();
+    if (firstFrame) {
+        log << " first_frame_ms=" << capture.first_frame_ms();
+    } else {
+        log << " opened=" << capture.is_opened()
+            << " stop_ms=" << stopMs
+            << " before_open_ms=" << beforeOpenMs
+            << " open_ms=" << capture.open_ms()
+            << " resolution_ms=" << capture.resolution_ms()
+            << " controls_ms=" << capture.controls_ms()
+            << " actual=" << capture.get_width() << 'x' << capture.get_height();
+    }
+    log << '\n';
+}
 
 static cv::Mat downscaleForDisplay(const cv::Mat& src)
 {
@@ -127,8 +154,11 @@ DetectionWorker::~DetectionWorker()
 
 void DetectionWorker::start(const DetectionConfig& config)
 {
+    const auto startupBegin = std::chrono::steady_clock::now();
     // Synchronously stop any previous run (same thread — safe)
     stop();
+    const double stopMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - startupBegin).count();
 
     // Load calibration
     if (config.calibrationFile.empty()) {
@@ -153,6 +183,9 @@ void DetectionWorker::start(const DetectionConfig& config)
     tagConfigs_ = config.tagConfigs;
     filterConfig_ = config.filterConfig;
     isVideoMode_ = (config.mode == DetectionConfig::Video);
+    cameraStartupLogPath_ = (fs::path(config.csvOutputPath).parent_path()
+        / "camera_startup.log").string();
+    cameraFirstFrameLogged_ = false;
 
     // Init AprilTag detector
     tf_ = tag36h11_create();
@@ -205,8 +238,12 @@ void DetectionWorker::start(const DetectionConfig& config)
         }
         videoFps_ = std::max(1.0, videoCapture_->get(cv::CAP_PROP_FPS));
     } else {
+        const double beforeOpenMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - startupBegin).count();
         captureThreadA_ = std::make_unique<CaptureThread>(
             config.cameraIndexA, config.camWidth, config.camHeight);
+        appendCameraStartupLog(cameraStartupLogPath_, config.cameraIndexA,
+                               *captureThreadA_, false, stopMs, beforeOpenMs);
         if (!captureThreadA_->is_opened()) {
             emit errorOccurred("Cannot open camera A");
             cleanup();
@@ -330,6 +367,7 @@ void DetectionWorker::start(const DetectionConfig& config)
     currentFps_ = 0.0;
     procAccMs_ = 0.0; procFrames_ = 0; procMsAvg_ = 0.0;   // 单帧处理耗时统计
     frameInFlight_.store(false);   // 上一轮可能停在「已发未确认」
+    uiUpdateInFlight_.store(false);
 
     currentStatus_.state = DetectionStatus::Idle;
     if (enableSerial_ && transmitter_) {
@@ -443,6 +481,11 @@ void DetectionWorker::processNextFrame()
         if (!captureThreadA_->read(frameA_, subIdA_, srcMs, 40)) {
             // No frame available this tick — try again next timer tick
             return;
+        }
+        if (!cameraFirstFrameLogged_) {
+            appendCameraStartupLog(cameraStartupLogPath_,
+                                   captureThreadA_->camera_index(), *captureThreadA_, true);
+            cameraFirstFrameLogged_ = true;
         }
     } else {
         return;
@@ -855,9 +898,8 @@ void DetectionWorker::processNextFrame()
     }
     lap(PS_CSV);   // 帧行 + 标签行（异步入队，非磁盘 I/O）
 
-    // Emit detection data snapshot for UI panels (3D scene / flight data page)
+    // Prepare the UI snapshot; detection, fusion and downlink never wait for the GUI.
     DetectionSnapshot snapForEmit = buildSnapshot(poses, fused, &dp, &pidOut, velBody);
-    emit detectionDataReady(snapForEmit);
 
     // 5. Free detection results
     apriltag_detections_destroy(dets);
@@ -904,7 +946,11 @@ void DetectionWorker::processNextFrame()
     s.confidence = (int)std::min(100.0, 100.0 * fused.total_area / filterConfig_.ref_area);
     applyLinkState(s);   // fills serial* fields incl. drop/retry detection
     currentStatus_ = s;  // 只有本线程用（对外走 statusChanged 信号），无需加锁
-    emit statusChanged(s);
+    // 视频帧之外的数据和状态也必须背压。否则 GUI 绘制稍慢时，每帧排入的
+    // 快照/状态事件会在按钮点击前越积越多，FPS 仍显示正常但操作越来越迟钝。
+    bool uiExpected = false;
+    if (uiUpdateInFlight_.compare_exchange_strong(uiExpected, true))
+        emit uiFrameReady(snapForEmit, s);
 
     // 实时串口收发（跟随检测）：把最近一帧 TX hex + 自上次以来的 RX 原始字节发给 GUI
     if (transmitter_ && enableSerial_) {
@@ -915,7 +961,7 @@ void DetectionWorker::processNextFrame()
                                QString::fromLatin1(rx.data(), static_cast<qsizetype>(rx.size())));
     }
 
-    lap(PS_EMIT);   // 快照 + 三次 emit（显示帧要预缩放 + QImage 拷贝）
+    lap(PS_EMIT);   // 快照 + GUI/串口信号（显示帧要预缩放 + QImage 拷贝）
 
     // 单帧处理耗时收尾（起点 tProc0 在读到帧之后，故不含等帧）：
     // 这个值 + 定时器间隔必须 < 相机周期，否则每轮推进 2 帧、帧率减半。

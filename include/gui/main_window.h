@@ -50,6 +50,7 @@ private slots:
     void onOpenVideo();
     void onStop();
     void onFrameReady(const QImage& frame);
+    void onUiFrameReady(const DetectionSnapshot& snapshot, const DetectionStatus& status);
     void onDetectionData(const DetectionSnapshot& snapshot);
     void onStatusChanged(const DetectionStatus& status);
     void onDetectionError(const QString& msg);
@@ -134,10 +135,8 @@ private:
     DetectionStatus::State lastState_ = DetectionStatus::Idle;
 
     // ── GUI 线程每帧耗时（诊断读数）──
-    // 三个 per-frame 槽各自累加自己在 GUI 线程上花的毫秒，onStatusChanged 结算成
-    // 滑动平均。这是「界面卡不卡」的直接读数：偏高 = 显示/刷新把 GUI 线程吃满
-    // （按钮/菜单/切页变钝而画面照旧），与 CAM 里的采集帧率一对照即可分辨瓶颈在
-    // 显示侧还是采集侧。低于显示阈值时不占界面地方。
+    // 视频帧、数据与状态槽累计自身耗时，onStatusChanged 结算成滑动平均。
+    // 不含 QWidget/QOpenGLWidget 的 paint 耗时，不能当作完整的 GUI 线程占用。
     double guiCostAccMs_ = 0.0;
     double guiCostEwmaMs_ = 0.0;
 };

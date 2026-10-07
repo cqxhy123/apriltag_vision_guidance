@@ -9,6 +9,12 @@
 
 int main(int argc, char* argv[])
 {
+#ifdef _WIN32
+    // OpenCV MSMF 的硬件变换初始化在部分 UVC/图传设备上会非常慢。
+    // 保留显式环境设置，便于需要时恢复 OpenCV 默认行为。
+    if (qEnvironmentVariableIsEmpty("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS"))
+        qputenv("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0");
+#endif
     // Force desktop OpenGL for Pose3DWidget (Qt6 defaults to ANGLE which lacks glBegin/glEnd)
     QApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
 

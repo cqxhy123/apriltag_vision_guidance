@@ -123,6 +123,8 @@ public:
     // 显示侧消费完一帧后回调，解除 frameReady 的在途标志（背压，见发射处注释）。
     // 直接写 atomic，可从 GUI 线程安全调用。
     void frameAcknowledged() { frameInFlight_.store(false); }
+    // GUI 消费完数据与状态后解除在途标志，避免慢绘制时排队堆积旧状态。
+    void uiUpdateAcknowledged() { uiUpdateInFlight_.store(false); }
 
 public slots:
     void start(const DetectionConfig& config);
@@ -131,7 +133,7 @@ public slots:
 
 signals:
     void frameReady(const QImage& frame);
-    void detectionDataReady(const DetectionSnapshot& snapshot);
+    void uiFrameReady(const DetectionSnapshot& snapshot, const DetectionStatus& status);
     void statusChanged(const DetectionStatus& status);
     void errorOccurred(const QString& message);
     // Serial monitor traffic (follow-detection mode): hex of the last TX
@@ -178,6 +180,8 @@ private:
     // 两者一对照就知道瓶颈在采集链路还是在检测/显示。
     std::string camInfoBase_;
     std::string camInfo_;
+    std::string cameraStartupLogPath_;
+    bool cameraFirstFrameLogged_ = false;
 
     // ── Timing ──
     std::chrono::steady_clock::time_point t0_;
@@ -221,6 +225,7 @@ private:
     std::atomic<bool> running_{false};
     // 上一帧是否仍未被显示侧消费（跨线程背压）
     std::atomic<bool> frameInFlight_{false};
+    std::atomic<bool> uiUpdateInFlight_{false};
     // 只在 worker 线程内读写（对外一律走 statusChanged 信号），故无需加锁
     DetectionStatus currentStatus_;
 

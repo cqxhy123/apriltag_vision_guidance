@@ -22,7 +22,7 @@ class QShortcut;
 // The calibration target is a 登记设备（device key）: result is written to
 // calibration/<key>.yml and the registry row's camera/分辨率 are updated to
 // the actual values used. Empty deviceKey → the top combo picks the target.
-// Camera probing + preview start lazily on setActive(true). Completion is
+// Camera index selection + preview start lazily on setActive(true). Completion is
 // reported through calibrationSaved(path); the dialog wrapper turns that into
 // an Accept action and owns its bottom button row.
 // 空格 = 捕获：向导级快捷键（active 时启用），不依赖焦点落在捕获按钮上 ——

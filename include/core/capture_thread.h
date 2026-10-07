@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <atomic>
 #include <string>
+#include <chrono>
 
 struct CaptureThread {
     cv::VideoCapture cap;
@@ -42,6 +43,11 @@ struct CaptureThread {
     // 真正协商成功的后端名（MSMF / DSHOW / …）。图传这类 UVC 设备对后端敏感，
     // 出问题时要先知道走的是哪条路。
     std::string backend() const { return backend_; }
+    int camera_index() const { return camera_index_; }
+    double open_ms() const { return open_ms_; }
+    double resolution_ms() const { return resolution_ms_; }
+    double controls_ms() const { return controls_ms_; }
+    double first_frame_ms() const { return first_frame_ms_.load(); }
 
 private:
     void cacheProps();
@@ -49,4 +55,10 @@ private:
     int  width_ = 0, height_ = 0;
     std::atomic<double> fps_measured_{0.0};
     std::string backend_;
+    int camera_index_ = -1;
+    double open_ms_ = 0.0;
+    double resolution_ms_ = 0.0;
+    double controls_ms_ = 0.0;
+    std::chrono::steady_clock::time_point first_frame_start_;
+    std::atomic<double> first_frame_ms_{-1.0};
 };
