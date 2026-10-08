@@ -28,8 +28,8 @@ class SettingsWidget;
 //   index 0 = Debug view  — left rail [参数|串口] + tool pages +
 //             always-visible bottom PIP strip (live camera + 3D)
 //   index 1 = Flight view — full-width real-time monitor
-// The shared System Bar (LIVE/FPS/CAM/LAT/TX/serial + Start/Stop + mode
-// toggle) sits above both; the QStatusBar is debug-only.
+// The shared System Bar shows compact flight metrics or full debug metrics;
+// the QStatusBar is debug-only.
 // 标定不在这里：它只在「开始 → 设备选择器 → 新建设备/重新标定」链里由
 // CalibrationDialog（模态）发起，见 device_picker_dialog.cpp。
 
@@ -66,6 +66,7 @@ private:
     void loadSettings();
     void applyTheme();
     void updateSysBarLive(bool active);
+    void updateCameraMetric(const QString& info);
     void applyStatusTier(QLabel* label, const QString& base, const QString& tier);
     void setFlightMode(bool flight);
     void setDebugView(int index);          // 0=参数 1=串口
@@ -95,8 +96,12 @@ private:
     // System bar labels
     QLabel* sysLiveLabel_ = nullptr;
     QLabel* sysFpsValue_ = nullptr;
+    QLabel* sysCamLabel_ = nullptr;
     QLabel* sysCamValue_ = nullptr;
+    QLabel* sysLatencyLabel_ = nullptr;
     QLabel* sysLatencyValue_ = nullptr;
+    QLabel* sysLatencySeparator_ = nullptr;
+    QString camInfoFull_ = "--";
     QString latTipBase_;                 // LAT 的静态说明（动态追加分项明细用）
     QLabel* sysSerialLabel_ = nullptr;   // lives in the system bar, not the status bar
     QString detectedPortsText_;          // 「未启用」提示的串口扫描结果（2s 缓存）

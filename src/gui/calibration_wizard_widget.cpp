@@ -11,6 +11,8 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QAbstractSpinBox>
+#include <QAbstractButton>
+#include <QApplication>
 #include <QShortcut>
 #include <QSignalBlocker>
 
@@ -26,8 +28,8 @@ CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidg
     header->setObjectName("dialogHeader");
     mainLayout->addWidget(header);
 
-    hintLabel_ = new QLabel("选择标定目标设备，将棋盘格对准摄像头。当网格变绿时点击捕获或按空格键。\n"
-                            "从不同角度和距离拍摄图像，完整采集后即可开始标定。\n"
+    hintLabel_ = new QLabel("选择标定目标设备，将棋盘格对准摄像头。网格变绿后点捕获，或点预览画面后按空格。\n"
+                            "从不同角度和距离拍摄图像；开始采集后如需改参数，请点重新采集。\n"
                             "（本向导只做标定；登记新设备/改绑定请回上一步「新建设备」/「导入已有标定文件」）");
     hintLabel_->setObjectName("dialogHint");
     hintLabel_->setWordWrap(true);
@@ -52,6 +54,7 @@ CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidg
     previewLabel_ = new QLabel(this);
     previewLabel_->setMinimumSize(400, 300);
     previewLabel_->setAlignment(Qt::AlignCenter);
+    previewLabel_->setFocusPolicy(Qt::StrongFocus); // 点击预览可把空格操作切回捕获
     previewLabel_->setObjectName("previewPane");
     previewLabel_->setText("启动摄像头中...");
     contentRow->addWidget(previewLabel_, 1);
@@ -110,22 +113,16 @@ CalibrationWizardWidget::CalibrationWizardWidget(const QString& deviceKey, QWidg
     retryBtn_->setVisible(false);
     connect(retryBtn_, &QPushButton::clicked, this, &CalibrationWizardWidget::onRetry);
 
-    // 空格 = 捕获。页面级快捷键（仅本页 active 时启用）：此前空格只在「捕获
-    // 按钮恰好持有焦点」时管用（QPushButton 自己吃空格），一旦在参数框里编辑过、
-    // 焦点留在框内，空格就被文本框吃掉，看上去像"只作用于那个框"。
+    // 空格用于捕获，但输入框、下拉框和按钮保留自己的原生空格行为。
+    // 禁止自动重复，避免长按一次录入多张相同棋盘格图像。
     captureShortcut_ = new QShortcut(QKeySequence(Qt::Key_Space), this);
     captureShortcut_->setContext(Qt::WindowShortcut);
+    captureShortcut_->setAutoRepeat(false);
     captureShortcut_->setEnabled(false);
     connect(captureShortcut_, &QShortcut::activated,
             this, &CalibrationWizardWidget::onCapture);
-
-    // 参数框编辑结束即交出焦点：框内嵌的 QLineEdit 会把可打印键（含空格）当
-    // 文本吃掉 —— QLineEdit 对可打印键以 ShortcutOverride 拦下快捷键，所以
-    // 只加 QShortcut 不够，必须同时把焦点从框里收回，空格才轮得到快捷键。
-    QAbstractSpinBox* spinBoxes[] = {colsSpin_, rowsSpin_, sizeSpin_, countSpin_};
-    for (QAbstractSpinBox* sp : spinBoxes)
-        connect(sp, &QAbstractSpinBox::editingFinished,
-                this, &CalibrationWizardWidget::releaseEditorFocus);
+    connect(qApp, &QApplication::focusChanged, this,
+            [this](QWidget*, QWidget*) { updateCaptureShortcutState(); });
 
     cameraRetryBtn_ = new QPushButton("重试摄像头");
     cameraRetryBtn_->setVisible(false);
@@ -160,7 +157,7 @@ void CalibrationWizardWidget::setActive(bool active)
 {
     if (active == active_) return;
     active_ = active;
-    if (captureShortcut_) captureShortcut_->setEnabled(active);
+    updateCaptureShortcutState();
     if (active) {
         populateDevices();                 // 登记表可能已变化：每次激活都重刷
         if (!camerasPopulated_) {
@@ -181,6 +178,7 @@ void CalibrationWizardWidget::setActive(bool active)
             deviceCombo_->setCurrentIndex(pick);
         }
         onDeviceChanged(pick);              // 相机下拉对齐到登记索引，只打开一次
+        previewLabel_->setFocus();           // 向导初始状态下空格可直接捕获
     } else {
         stopPreview();
     }
@@ -188,21 +186,19 @@ void CalibrationWizardWidget::setActive(bool active)
 
 // ─── Device (target) management ────────────────────────────────────────
 
-// 参数框交出焦点。editingFinished 的两种来路都走这里：回车提交（此时焦点还在框里，
-// 需要主动收）与点到别处（焦点已走，hasFocus 为假，不动手）。收回焦点后窗口不再
-// 有焦点控件，空格不再被 QLineEdit 当作文本拦下，页面级快捷键才生效。
-void CalibrationWizardWidget::releaseEditorFocus()
+void CalibrationWizardWidget::updateCaptureShortcutState()
 {
-    // 内嵌 QLineEdit 只能经 findChild 取（QAbstractSpinBox::lineEdit() 是 protected，
-    // QSpinBox/QDoubleSpinBox 并未把它公开）。
-    QWidget* spinBoxes[] = {colsSpin_, rowsSpin_, sizeSpin_, countSpin_};
-    for (QWidget* w : spinBoxes) {
-        QLineEdit* le = w->findChild<QLineEdit*>();
-        if (le && le->hasFocus()) {
-            le->clearFocus();
-            return;
+    if (!captureShortcut_) return;
+    bool onControl = false;
+    for (QWidget* w = QApplication::focusWidget(); w; w = w->parentWidget()) {
+        if (qobject_cast<QAbstractButton*>(w) || qobject_cast<QComboBox*>(w)
+            || qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QLineEdit*>(w)) {
+            onControl = true;
+            break;
         }
+        if (w == window()) break;
     }
+    captureShortcut_->setEnabled(active_ && !onControl);
 }
 
 void CalibrationWizardWidget::populateDevices()
@@ -343,6 +339,9 @@ void CalibrationWizardWidget::stopPreview()
         cap_ = nullptr;
     }
     previewRunning_ = false;
+    boardFound_ = false;
+    lastCorners_.clear();
+    if (captureBtn_) captureBtn_->setEnabled(false);
 }
 
 // ─── Preview Loop ─────────────────────────────────────────────────────
@@ -352,7 +351,14 @@ void CalibrationWizardWidget::updatePreview()
     if (!cap_ || !cap_->isOpened()) return;
 
     cv::Mat frame;
-    if (!cap_->read(frame) || frame.empty()) return;
+    if (!cap_->read(frame) || frame.empty()) {
+        boardFound_ = false;
+        lastCorners_.clear();
+        captureBtn_->setEnabled(false);
+        previewLabel_->setText("等待摄像头画面...");
+        return;
+    }
+    ++previewFrameId_;
 
     // Chessboard detection
     boardSize_ = cv::Size(colsSpin_->value(), rowsSpin_->value());
@@ -369,10 +375,13 @@ void CalibrationWizardWidget::updatePreview()
         boardFound_ = true;
     } else {
         boardFound_ = false;
+        lastCorners_.clear();
     }
 
     drawOverlay(frame, corners, found);
-    captureBtn_->setEnabled(found && !calibrated_ && !targetKey_.isEmpty());
+    captureBtn_->setEnabled(found && !calibrated_ && !targetKey_.isEmpty()
+                            && imagePoints_.size() < static_cast<size_t>(countSpin_->value())
+                            && previewFrameId_ != lastCapturedFrameId_);
 
     QImage qimg = matToQImage(frame);
     previewLabel_->setPixmap(QPixmap::fromImage(qimg).scaled(
@@ -399,7 +408,10 @@ void CalibrationWizardWidget::drawOverlay(cv::Mat& frame,
 
 void CalibrationWizardWidget::onCapture()
 {
-    if (!boardFound_ || calibrated_) return;
+    if (!active_ || !previewRunning_ || !boardFound_ || calibrated_
+        || imagePoints_.size() >= static_cast<size_t>(countSpin_->value())
+        || previewFrameId_ == lastCapturedFrameId_
+        || lastCorners_.size() != static_cast<size_t>(colsSpin_->value() * rowsSpin_->value())) return;
     if (targetKey_.isEmpty()) {
         statusLabel_->setText("请先在顶部选择标定目标设备。");
         return;
@@ -418,8 +430,20 @@ void CalibrationWizardWidget::onCapture()
 
     imagePoints_.push_back(lastCorners_);
     objectPoints_.push_back(obj);
+    lastCapturedFrameId_ = previewFrameId_;
+    captureBtn_->setEnabled(false); // 等下一帧到来，再允许捕获
 
     int n = (int)imagePoints_.size();
+    if (n == 1) {
+        // 一组标定图必须使用同一设备、相机与棋盘格参数；改参数先重新采集。
+        deviceCombo_->setEnabled(false);
+        cameraCombo_->setEnabled(false);
+        colsSpin_->setEnabled(false);
+        rowsSpin_->setEnabled(false);
+        sizeSpin_->setEnabled(false);
+        countSpin_->setEnabled(false);
+        retryBtn_->setVisible(true);
+    }
     progressBar_->setValue(n);
     statusLabel_->setText(QString("已采集 %1 / %2 张。请从不同角度继续拍摄。")
         .arg(n).arg(targetCount_));
@@ -555,10 +579,18 @@ void CalibrationWizardWidget::onRetry()
     // Reset capture state
     imagePoints_.clear();
     objectPoints_.clear();
+    boardFound_ = false;
+    lastCapturedFrameId_ = previewFrameId_;
     calibrated_ = false;
     lastCorners_.clear();
     rms_ = 0.0;
     savedPath_.clear();
+    deviceCombo_->setEnabled(true);
+    cameraCombo_->setEnabled(true);
+    colsSpin_->setEnabled(true);
+    rowsSpin_->setEnabled(true);
+    sizeSpin_->setEnabled(true);
+    countSpin_->setEnabled(true);
 
     progressBar_->setValue(0);
     progressBar_->setMaximum(countSpin_->value());

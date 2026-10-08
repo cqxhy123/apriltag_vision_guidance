@@ -10,6 +10,7 @@
 #include <QTimer>
 
 #include <opencv2/opencv.hpp>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -25,8 +26,7 @@ class QShortcut;
 // Camera index selection + preview start lazily on setActive(true). Completion is
 // reported through calibrationSaved(path); the dialog wrapper turns that into
 // an Accept action and owns its bottom button row.
-// 空格 = 捕获：向导级快捷键（active 时启用），不依赖焦点落在捕获按钮上 ——
-// 见 releaseEditorFocus() 说明为何还必须收回参数框焦点。
+// 空格 = 捕获：仅在向导 active 且焦点不在输入框/按钮时启用；控件保留原生空格行为。
 
 class CalibrationWizardWidget : public QWidget
 {
@@ -66,7 +66,7 @@ private:
     void drawOverlay(cv::Mat& frame, const std::vector<cv::Point2f>& corners, bool found);
     QImage matToQImage(const cv::Mat& mat);
     void applyDeviceCamera();         // 按目标设备刷新相机索引/预览分辨率
-    void releaseEditorFocus();        // 参数框编辑结束后交出焦点（见实现处注释）
+    void updateCaptureShortcutState(); // 焦点在可交互控件时不抢占空格
 
     // ── Lifecycle ──
     bool active_ = false;
@@ -98,6 +98,8 @@ private:
     int targetCount_ = 15;
     bool boardFound_ = false;
     std::vector<cv::Point2f> lastCorners_;
+    uint64_t previewFrameId_ = 0;      // 成功读到的预览帧序号
+    uint64_t lastCapturedFrameId_ = 0; // 同一帧至多采集一次
     int sampleW_ = 640;   // 预览相机实际采样尺寸（标定时内参贴它，写入 yml）
     int sampleH_ = 480;
 

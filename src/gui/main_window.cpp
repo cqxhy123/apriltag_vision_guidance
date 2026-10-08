@@ -295,13 +295,15 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     // ── LIVE indicator ──────────────────────────────────────────────
     sysLiveLabel_ = new QLabel("● IDLE");
     sysLiveLabel_->setObjectName("sysLiveIdle");  // starts idle
-    sysLiveLabel_->setToolTip("运行状态：● LIVE = 检测中 · ● IDLE = 待机");
+    sysLiveLabel_->setToolTip("仅表示检测是否运行；标签锁定状态请看任务概览。");
     row->addWidget(sysLiveLabel_);
 
     // Helper: metric = LABEL: VALUE pair
     auto addMetric = [&](const QString& label, QLabel*& valLabel,
-                         const QString& objName, const QString& tooltip) {
+                         const QString& objName, const QString& tooltip,
+                         QLabel** nameOut = nullptr, QLabel** sepOut = nullptr) {
         auto* lbl = new QLabel(label);
+        if (nameOut) *nameOut = lbl;
         lbl->setObjectName("sysMetricLabel");
         lbl->setToolTip(tooltip);
         row->addWidget(lbl);
@@ -312,17 +314,20 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
         row->addWidget(valLabel);
 
         auto* sep = new QLabel("·");
+        if (sepOut) *sepOut = sep;
         sep->setObjectName("sysSeparator");
         row->addWidget(sep);
     };
 
     addMetric("FPS", sysFpsValue_, "sysMetricAccent", "每秒处理的帧数（越高越流畅）");
     addMetric("CAM", sysCamValue_, "sysMetricValue",
-              "采集源 · 实际分辨率 · 协商后端 · 实测采集帧率（与 FPS 对照可分辨瓶颈在采集侧还是检测/显示侧）");
-    latTipBase_ = "检测整周期（≈1000/检测FPS）· 处理 = 单帧计算耗时（不含等帧）· "
+              "采集源 · 实际分辨率 · 协商后端 · 实测采集帧率（与 FPS 对照可分辨瓶颈在采集侧还是检测/显示侧）",
+              &sysCamLabel_);
+    latTipBase_ = "检测帧间隔（≈1000/检测FPS，并非端到端延迟）· 处理 = 单帧计算耗时（不含等帧）· "
                   "吃紧时附 UI = GUI 线程每帧刷新耗时。处理+唤醒间隔超过相机周期就会掉一半帧。"
                   "悬浮可见分项明细";
-    addMetric("LAT", sysLatencyValue_, "sysMetricValue", latTipBase_);
+    addMetric("LAT", sysLatencyValue_, "sysMetricValue", latTipBase_,
+              &sysLatencyLabel_, &sysLatencySeparator_);
     sysTxLabel_ = new QLabel("TX --");
     sysTxLabel_->setObjectName("sysMetricLabel");
     sysTxLabel_->setToolTip("实测下行帧率：每秒真正写到串口线上的协议帧数（MSG_GUIDANCE_TARGET + MSG_POSE_FEEDBACK 各算一帧）。两帧都开时约为视觉帧率的 2 倍；不是发送线程的轮询节拍。");
@@ -353,10 +358,8 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
 
     sysStartBtn_ = makeBtn("开始", "actionBtn");
     sysStopBtn_  = makeBtn("停止", "actionBtn");
-    sysStartBtn_->setShortcut(QKeySequence("Ctrl+R"));
-    sysStartBtn_->setToolTip("开始检测 (Ctrl+R)");
-    sysStopBtn_->setShortcut(QKeySequence("Ctrl+."));
-    sysStopBtn_->setToolTip("停止检测 (Ctrl+.)");
+    sysStartBtn_->setToolTip("开始检测");
+    sysStopBtn_->setToolTip("停止检测");
     // Shared neutral icon colour — the glyph shape carries the meaning.
     sysStartBtn_->setIcon(tintedIcon("play", token::textPrimary()));
     sysStopBtn_->setIcon(tintedIcon("stop", token::textPrimary()));
@@ -370,8 +373,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     // Button text mirrors the CURRENT mode (状态指示); clicking switches.
     flightModeBtn_ = makeBtn("调试模式", "actionBtn");
     flightModeBtn_->setIcon(tintedIcon("columns", token::textPrimary()));
-    flightModeBtn_->setToolTip("当前模式：调试。点击切换到飞行模式（Ctrl+1）");
-    flightModeBtn_->setShortcut(QKeySequence("Ctrl+1"));
+    flightModeBtn_->setToolTip("当前模式：调试。点击切换到飞行模式");
     connect(flightModeBtn_, &QPushButton::clicked, this, [this]() {
         setFlightMode(!flightMode_);
     });
@@ -384,16 +386,32 @@ void MainWindow::updateSysBarLive(bool active)
 {
     if (!sysLiveLabel_) return;
     if (active) {
-        sysLiveLabel_->setText("● LIVE");
+        sysLiveLabel_->setText(flightMode_ ? "● 检测中" : "● LIVE");
         sysLiveLabel_->setObjectName("sysLive");
         sysLiveLabel_->style()->unpolish(sysLiveLabel_);
         sysLiveLabel_->style()->polish(sysLiveLabel_);
     } else {
-        sysLiveLabel_->setText("● IDLE");
+        sysLiveLabel_->setText(flightMode_ ? "● 待机" : "● IDLE");
         sysLiveLabel_->setObjectName("sysLiveIdle");
         sysLiveLabel_->style()->unpolish(sysLiveLabel_);
         sysLiveLabel_->style()->polish(sysLiveLabel_);
     }
+}
+
+void MainWindow::updateCameraMetric(const QString& info)
+{
+    camInfoFull_ = info;
+    if (!sysCamValue_) return;
+    QString shown = info;
+    if (flightMode_) {
+        shown = info.section(QStringLiteral(" · "), 0, 0);
+        const QString captureRate = info.section(QStringLiteral(" · "), -1);
+        if (captureRate.startsWith(QStringLiteral("采集 ")))
+            shown += QStringLiteral(" · ") + captureRate;
+    }
+    sysCamValue_->setText(shown);
+    const QString detail = QStringLiteral("采集源 · 实际分辨率 · 协商后端 · 实测采集帧率");
+    sysCamValue_->setToolTip(info == "--" ? detail : detail + QStringLiteral("\n") + info);
 }
 
 // Swap a label's objectName to a status-tier QSS class and force a restyle.
@@ -428,15 +446,7 @@ void MainWindow::setupMenus()
 
     fileMenu->addSeparator();
     QAction* exitAct = fileMenu->addAction("退出(&X)");
-    exitAct->setShortcut(QKeySequence::Quit);
     connect(exitAct, &QAction::triggered, qApp, &QApplication::quit);
-
-    QMenu* viewMenu = menuBar()->addMenu("视图(&V)");
-    viewMenu->addAction("重置布局", this, [this]() {
-        resize(1500, 880);
-        QSettings s("BUAA", "AprilTagTest");
-        s.remove("geometry");
-    });
 
     // ── 设置菜单 ────────────────────────────────────────────────────
     QMenu* settingsMenu = menuBar()->addMenu("设置(&S)");
@@ -541,8 +551,7 @@ void MainWindow::onOpenCamera()
     config.camHeight = dev.height;
     if (!startDetection(config))
         return;
-    if (sysCamValue_)
-        sysCamValue_->setText(QString("CAM %1").arg(config.cameraIndexA));
+    updateCameraMetric(QString("CAM %1").arg(config.cameraIndexA));
 }
 
 void MainWindow::onOpenVideo()
@@ -564,8 +573,7 @@ void MainWindow::onOpenVideo()
     config.camHeight = dev.height;
     if (!startDetection(config))
         return;
-    if (sysCamValue_)
-        sysCamValue_->setText("VIDEO");
+    updateCameraMetric("VIDEO");
 }
 
 void MainWindow::onStop()
@@ -577,7 +585,7 @@ void MainWindow::onStop()
     if (statusHintLabel_)
         statusHintLabel_->setText("参数：点「应用」生效；未点应用点「开始」会回退 · 检测/串口/CSV 下次开始生效");
     if (sysFpsValue_)     sysFpsValue_->setText("--");
-    if (sysCamValue_)     sysCamValue_->setText("--");
+    updateCameraMetric("--");
     if (sysLatencyValue_) sysLatencyValue_->setText("--");
     // 状态栏其余标签由 worker 的 Idle 状态统一复位（onStatusChanged）
 }
@@ -727,8 +735,8 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
         sysFpsValue_->setText(QString::number(status.fps, 'f', 1));
 
     // CAM：源 + 实际分辨率（由 worker 上报）
-    if (sysCamValue_ && !status.camInfo.empty())
-        sysCamValue_->setText(QString::fromStdString(status.camInfo));
+    if (!status.camInfo.empty())
+        updateCameraMetric(QString::fromStdString(status.camInfo));
 
     if (sysLatencyValue_ && status.fps > 0.5) {
         double latMs = 1000.0 / status.fps;
@@ -884,10 +892,16 @@ void MainWindow::setFlightMode(bool flight)
     if (modeStack_)
         modeStack_->setCurrentIndex(flight ? 1 : 0);   // 1 = Flight, 0 = Debug
     statusBar()->setVisible(!flight);                  // debug-only strip
+    if (sysCamLabel_) sysCamLabel_->setText(flight ? "相机" : "CAM");
+    updateCameraMetric(camInfoFull_);
+    if (sysLatencyLabel_) sysLatencyLabel_->setVisible(!flight);
+    if (sysLatencyValue_) sysLatencyValue_->setVisible(!flight);
+    if (sysLatencySeparator_) sysLatencySeparator_->setVisible(!flight);
+    updateSysBarLive(lastState_ != DetectionStatus::Idle);
 
     if (flightModeBtn_) {
         flightModeBtn_->setText(flight ? "飞行模式" : "调试模式");
-        flightModeBtn_->setToolTip(QString("当前模式：%1。点击切换到%2（Ctrl+1）")
+        flightModeBtn_->setToolTip(QString("当前模式：%1。点击切换到%2")
             .arg(flight ? "飞行" : "调试")
             .arg(flight ? "调试模式" : "飞行模式"));
     }

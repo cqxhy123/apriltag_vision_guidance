@@ -11,9 +11,9 @@ class QLabel;
 struct DetectionSnapshot;
 struct DetectionStatus;
 
-// Flight target-data panel (数据显示 left column): global status pill and
-// config-driven numeric channels (see config/flight_channels.txt). Live
-// camera/3D live elsewhere (MonitorPage / debug PIP strip), not here.
+// Legacy data panel, not built into the current application. The flight page
+// uses MonitorPage; this class remains only as a reference for the old
+// config/flight_channels.txt layout.
 class FlightView : public QWidget
 {
     Q_OBJECT

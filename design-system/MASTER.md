@@ -118,7 +118,7 @@ Single global status pill + per-channel validity.
   layout change) and maps `key → double/bool`.
 - Values rendered only when source says valid; else `--`.
 
-## 8. Config (config/flight_channels.txt)
+## 8. Legacy config (config/flight_channels.txt; unused by current flight page)
 
 Follow the existing `tag_config`/`filter_config` parsing style. Fields per row,
 `#` comments, invalid rows skipped with a warning (mirror `read_tag_config`).
@@ -166,23 +166,17 @@ these win.
 - Primary action (`#applyButton`) = white fill, near-black text.
 
 ### Flight view (shipped)
-- Two pages in a `QStackedWidget`: index 0 = Debug (existing tooling),
-  index 1 = `FlightView` (read-only monitor). Switch via system-bar button
-  or **Ctrl+1**; launch straight into it with **`--flight`**.
-- `FlightView` (`include/gui/flight_view.h`) is the **数据显示 left column**:
-  global status pill (未启动 / 搜索标签 / 已锁定 / 预测跟踪 / 信号丢失), a critical
-  alert band on lock loss, and config-driven channel cards. It no longer hosts
-  a PiP — live camera/3D live on `MonitorPage` (飞行·实时监控) and the debug
-  bottom PIP strip. Live data is pushed to it even while hidden.
-- Channels come from **`config/flight_channels.txt`** — `read_flight_channels()`
-  (core, `include/core/flight_channels.h`). Changing labels/units/which channels
-  are hero does not require recompiling.
+- Two pages in a `QStackedWidget`: index 0 = Debug, index 1 = `MonitorPage`.
+  Switch with the system-bar mode button; `--flight` opens the monitor directly.
+- `MonitorPage` contains the large 3D scene, camera PiP and task overview.
+  The older `FlightView` data page and its `config/flight_channels.txt` layout
+  are not used by the current executable.
 
 ## 11b. Current page architecture (2026-09-08, supersedes §11/§13/§14)
 
-Two mode pages behind `modeStack_`; each has its own left rail (`#rail`, 84 px,
-exclusive checkable `#railBtn` group). The system-bar mode button shows the
-**current** mode name; clicking switches (Ctrl+1, `--flight` starts in flight).
+Two mode pages sit behind `modeStack_`. Only Debug has a left rail. The
+system-bar mode button shows the **current** mode name; clicking switches.
+`--flight` starts in flight mode.
 
 - **调试模式** rail = `参数 / 串口` (two embedded tool pages, NOT dialogs). Main area
   shows the active tool page; an always-visible bottom PIP
@@ -190,12 +184,10 @@ exclusive checkable `#railBtn` group). The system-bar mode button shows the
   Charts full page removed (Qt6::Charts dropped). 标定没有常驻页：它只在
   「开始 / 打开摄像头 → 设备选择器 → 新建设备…/重新标定…」里由模态
   `CalibrationDialog` 发起（2026-09-20 起）。
-- **飞行模式** rail = `实时监控 / 数据显示`，**没有**参数入口 —— 飞行是只读监视，
-  改参数回调试模式（Ctrl+1 → rail「参数」页；运行中 PID 仍可热更）。
-  - 实时监控: `MonitorPage` — large 3D + bottom-right camera PiP overlay.
-  - 数据显示: left `FlightView` cards + right `SerialPanel` (跟随检测).
+- **飞行模式**只有 `MonitorPage` 实时监控：large 3D + bottom-right camera PiP
+  overlay + task overview. 改参数回调试模式的「参数」页；运行中 PID 仍可热更。
 - Data routing: every frame feeds BOTH live views (`videoWidgetA_` debug PIP +
-  `flightCamPiP_`) and BOTH 3D views; `flightView_` cards update always.
+  `flightCamPiP_`) and BOTH 3D views; `MonitorPage` receives pose/status updates.
 - 参数编辑 = `SettingsWidget`，唯一条目是调试 rail「参数」内嵌页（飞行侧那个模态
   `SettingsDialog` 已于 2026-09-20 删除）。标定 = `CalibrationWizardWidget`，唯一宿主是
   模态 `CalibrationDialog`（2026-09-20 起调试页无标定页；相机只在对话框打开期间被占用）。
@@ -221,8 +213,9 @@ exclusive checkable `#railBtn` group). The system-bar mode button shows the
   - Filter params still hot-update; detection + serial take effect next start.
     Dialogs lock while detection is running.
 - The in-app help (帮助 → 使用说明, `src/gui/help_guide.cpp`) now documents the
-  current UI: flight/debug modes, left rail, shortcuts (Ctrl+R / Ctrl+. /
-  Ctrl+1), `--flight`, and the split param/serial entries.
+  current UI: flight/debug modes, the debug rail, `--flight`, and the
+  parameter/serial pages. Global Ctrl shortcuts were removed; calibration
+  retains Space capture when focus is on the preview or capture button.
 - Debug rail tools are now 参数 / 串口 (标定页于 2026-09-20 移除：标定改为设备选择器里的模态对话框).
 
 ## 14. Deltas — serial monitor panel replaces the serial dialog (2026-09-07)

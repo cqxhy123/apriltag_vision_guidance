@@ -24,7 +24,7 @@ cmake --build build_qt --config Release
 # Run (post-build auto-copies config/ + calibration/ next to the exe)
 build_qt/Release/apriltag_vision_guidance.exe          # Debug view (default)
 build_qt/Release/apriltag_vision_guidance.exe --flight # Flight monitor directly
-# ...or switch views in-app: Ctrl+1 / the system-bar "飞行模式" button.
+# ...or switch views with the system-bar mode button.
 
 # Build & run the core test suite
 cmake --build build_qt --config Release --target agv_core_tests
@@ -50,19 +50,18 @@ Key layers:
 - **GUI:** `main_window` (two pages in a `QStackedWidget`: Debug | Flight;
   the Debug page is a left rail `参数/串口` + tool pages + an
   always-visible bottom PIP strip (live camera + 3D); the Flight page is a
-  rail `实时监控/数据显示` + stack — monitor = big 3D + camera PiP overlay,
-  data = FlightView cards + serial panel), `detection_worker` (owns the
-  per-frame detection loop), `flight_view` (status pill + channel cards,
-  reused as the data-page left column), `monitor_page` (flight monitor host),
+  single `MonitorPage` with large 3D, camera PiP and task overview),
+  `detection_worker` (owns the per-frame detection loop),
+  `monitor_page` (flight monitor host),
   `video_widget`, `pose_3d_widget` (OpenGL), `settings_widget`
   (调试 rail「参数」内嵌页 —— 唯一的参数入口，含**串口**配置：勾选「启用串口」（总开关的唯一入口）+ 端口（core 的 `list_serial_ports()`）+ 波特率；飞行 rail 不设参数入口，模态 `SettingsDialog` 已于 2026-09-20 删除),
   `calibration_wizard_widget`/`calibration_dialog` (仅模态：调试页**没有**常驻标定页，
   标定只在「开始/打开摄像头 → 设备选择器 → 新建设备…/重新标定…」链里发起；标定目标 = 登记设备 key;
-  空格=捕获走向导级 `QShortcut`（仅对话框 active 时启用），参数框 `editingFinished` 回收内嵌 QLineEdit 焦点
-  —— 否则可打印键被 QLineEdit 的 ShortcutOverride 拦下，快捷键永不触发),
+  空格=捕获走向导级 `QShortcut`（仅对话框 active 且焦点不在输入框/按钮时启用；长按不重复），
+  一帧至多采集一次，采集后锁定设备/棋盘格参数，需修改则重新采集),
   设备选择/管理 = `device_picker_dialog` + `device_store` (登记表 `calibration/devices.txt`;
   取代旧 `camera_selector_dialog`/`video_selector_dialog` 与 `config/calib_names.txt`),
-  `serial_panel` (串口面板 — 调试「串口」页 & 飞行「数据显示」右侧; 仅跟随检测
+  `serial_panel` (串口面板 — 调试「串口」页; 仅跟随检测
   follow-detection live TX/RX; 连接成败三态着色 + 原因/自动重试提示；连接参数在「参数」页的串口组里选),
   `theme`. `charts_widget` was removed (no Qt6::Charts).
 
@@ -89,7 +88,7 @@ data flow: `FixedRateTransmitter::takeTraffic()` snapshots the last TX frame
 - `config/tag_config.txt` — 13 tags in 4 nested rings (outer 13.7 cm → center 1.3 cm). Format: `ID tag_size x y z roll pitch yaw`. Preview with `python scripts/visualize_layout.py`.
 - `config/filter_config.txt` — EWMA/fusion params (`alpha_min/max`, `vel_alpha`, `ref_area`, `reset_n`, `warmup_n`, `max_rpe`, `roi_margin`, `roi_full_frame_interval`) + 两个独立的下行开关 (`pose_feedback_enabled` 定点量测帧 / `pid_enabled` 制导指令帧) + 制导 PID 键 (`pid_standoff_m/fade_deg_per_s/vel_limit_mps/min_tags`, 每通道 `pid_{roll,pitch,yaw}_{kp,ki,kd,limit_deg}`)。两者均可运行中热更。**`vel_alpha` 是速度估计的噪声/滞后旋钮**：速度是原始位置的差分，噪声 ≈ √2×位置噪声，调大则制导 D 项被噪声驱动，调小则滞后（同时让丢失外推更保守）。
 - `calibration/devices.txt`（**运行期**生成，`calibration/*` 已 git-忽略）— 设备登记表，每行一台逻辑相机：`key + 备注 + 摄像头索引 + 工作分辨率`。标定文件按设备命名 `calibration/<key>.yml` 且记录采样分辨率（`image_width/image_height`）；摄像头↔标定↔分辨率的对应关系由本表统一承载。旧 `config/calib_names.txt`（友好名表）已删除。
-- `config/flight_channels.txt` — which quantities the **flight view** shows (label/unit/decimals/hero/enabled). Keys are bound in `src/gui/flight_view.cpp`; editing the file needs no recompile.
+- `config/flight_channels.txt` — legacy data-page configuration. The current flight mode uses `MonitorPage` and does not read this file.
 - **只有 `config/` 被拷到 exe 旁**（`copy_runtime_data` in `cmake/WindowsDeploy.cmake`）。路径解析分两套相反规则（`platform_utils.h`）：**资源**（`config/…`）用 `resolvePath` = exe 目录优先、其次 CWD —— 权威在源目录（post-build 无条件覆盖 exe 旁那份，故别手编 exe 旁的 config）；**运行期数据**（`calibration/`、`output/csv`）用 `resolveRuntimePath` = **只认 exe 旁、不回退 CWD** —— 权威只在 exe 旁，目录不存在由调用方 `create_directories` 自建。运行期数据**绝不能**用 `resolvePath`：CWD 回退会让同一份数据分裂到 build_qt/ 与源目录（实测发生过：CSV 分裂且旧文件永不被 30 天清理扫到）。仓库里的 `calibration/` 只剩 `.gitkeep` 占位（安装规则也排除 `*.yml`/`devices.txt`/`images`）；**别把 calibration 加回 post-build 拷贝列表**：`cmake -E copy_directory` 无条件覆盖、且只增不删（源目录删掉的文件会永远留在运行目录，例如已废弃的 `config/calib_names.txt`）。
 
 Theming is **dark-only** and flat (spec + rules live in `design-system/MASTER.md`):
