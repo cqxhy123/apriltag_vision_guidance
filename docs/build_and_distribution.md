@@ -4,7 +4,7 @@
 
 Windows x64、Visual Studio 2022（MSVC）、CMake ≥ 3.21、Qt 6.8.2、OpenCV ≥ 4.5、AprilTag3 ≥ 3.4。依赖需使用兼容的 MSVC 构建版本。
 
-在 **Visual Studio Developer Prompt** 中，将下列占位符替换为本机路径：
+在项目根目录打开 **Visual Studio 2022 开发者命令提示符**，将下列占位符替换为本机路径：
 
 ```text
 cmake -S . -B build_qt -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<Qt>/msvc2022_64 -DOpenCV_DIR=<OpenCV>/build/x64/vc16/lib -DAPRILTAG3_ROOT=<AprilTag3-install>
