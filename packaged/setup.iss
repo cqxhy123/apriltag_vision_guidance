@@ -7,8 +7,8 @@
   #define OutputDir "."
 #endif
 
-#define MyAppName "AprilTag 视觉位姿检测 v1.0.0"
-#define MyAppVersion "1.0.0"
+#define MyAppName "AprilTag 视觉位姿检测 v1.0.1"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "BUAA Water Flight Project"
 #define MyAppExeName "apriltag_vision_guidance.exe"
 
