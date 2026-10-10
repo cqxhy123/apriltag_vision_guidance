@@ -3,6 +3,9 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 
 using namespace cv;
 using namespace std;
@@ -74,7 +77,20 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
         while (!val.empty() && isspace((unsigned char)val.front())) val.erase(0, 1);
         while (!val.empty() && isspace((unsigned char)val.back())) val.pop_back();
         double v;
-        try { v = stod(val); }
+        try {
+            size_t consumed = 0;
+            v = stod(val, &consumed);
+            if (consumed != val.size() || !std::isfinite(v))
+                throw std::invalid_argument("not a finite number");
+            const bool integerKey = key == "reset_n" || key == "warmup_n"
+                || key == "roi_full_frame_interval" || key == "reacquire_n"
+                || key == "pid_min_tags";
+            if (integerKey && (v < 1.0 || v > std::numeric_limits<int>::max()
+                               || std::trunc(v) != v))
+                throw std::invalid_argument("not a positive integer");
+            if (key == "ref_area" && v <= 0.0)
+                throw std::invalid_argument("area must be positive");
+        }
         catch (...) {
             cerr << "[CONFIG] Bad value for " << key << ": " << val << endl;
             continue;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apriltag_vision_guidance VERSION 1.0.1 LANGUAGES CXX)
+project(apriltag_vision_guidance VERSION 1.0.2 LANGUAGES CXX)
 
 # =============================================================================
 # AprilTag Vision + Guidance — Core Library

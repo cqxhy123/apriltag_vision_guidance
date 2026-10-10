@@ -55,6 +55,46 @@ TEST(pid_proportional_mapping)
     CHECK(!out.fading);
 }
 
+TEST(pid_reapplying_same_settings_preserves_integral)
+{
+    PidGuidance pid;
+    auto cfg = cfgWith(0.0);
+    cfg.roll.ki = 1.0;
+    pid.configure(cfg);
+    auto in = sample();
+    in.py = 1.0;
+    in.dt_s = 0.25;
+    pid.update(in);
+    const auto before = pid.update(in);
+    CHECK_NEAR(before.roll_deg, 0.5, 1e-9);
+    pid.configure(cfg);
+    CHECK_NEAR(pid.update(in).roll_deg, 0.75, 1e-9);
+    cfg.roll.ki = 2.0; // 实际改动增益仍清积分，避免继承旧积分量。
+    pid.configure(cfg);
+    CHECK_NEAR(pid.update(in).roll_deg, 0.5, 1e-9);
+    pid.reset();
+    CHECK_NEAR(pid.update(in).roll_deg, 0.5, 1e-9);
+}
+
+TEST(pid_lower_limits_apply_during_loss_fade)
+{
+    PidGuidance pid;
+    auto cfg = cfgWith(40.0);
+    cfg.yaw.kp = 2.0;
+    pid.configure(cfg);
+    auto in = sample();
+    in.py = 0.5; in.px = 2.0; in.platform_yaw_deg = 10.0;
+    CHECK_NEAR(pid.update(in).roll_deg, 20.0, 1e-9);
+    cfg.roll.out_limit = cfg.pitch.out_limit = 2.0;
+    cfg.yaw.out_limit = 1.0;
+    pid.configure(cfg);
+    in.valid = false;
+    const auto out = pid.update(in);
+    CHECK(out.fading);
+    CHECK(std::fabs(out.roll_deg) <= 2.0 && std::fabs(out.pitch_deg) <= 2.0);
+    CHECK(std::fabs(out.yaw_rate_dps) <= 1.0);
+}
+
 // 死区已移除：小误差也必须照常产生指令，否则定位精度被卡在死区宽度上。
 TEST(pid_no_deadband_small_error_still_acts)
 {

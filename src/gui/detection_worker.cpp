@@ -1,4 +1,6 @@
 #include "detection_worker.h"
+#include "tooltip_text.h"
+#include <QScopeGuard>
 
 #include <QImage>
 #include <QCoreApplication>
@@ -88,6 +90,7 @@ static std::string serialReasonZh(const std::string& code)
     if (code == "config_failed") return "串口参数配置失败";
     if (code == "open_failed")   return "串口打开失败";
     if (code == "device_lost")   return "设备已断开（USB 拔出？）";
+    if (code == "write_failed")  return "串口写入失败";
     return "";
 }
 
@@ -155,8 +158,13 @@ DetectionWorker::~DetectionWorker()
 void DetectionWorker::start(const DetectionConfig& config)
 {
     const auto startupBegin = std::chrono::steady_clock::now();
-    // Synchronously stop any previous run (same thread — safe)
-    stop();
+    // 重复开始不重开摄像头、串口或日志；启动失败始终给出停止确认。
+    if (running_) return;
+    stoppedNotified_ = false;
+    cleanup();
+    const auto startupGuard = qScopeGuard([this]() {
+        if (!running_) stop();
+    });
     const double stopMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - startupBegin).count();
 
@@ -366,10 +374,14 @@ void DetectionWorker::start(const DetectionConfig& config)
     frameCount_ = 0;
     currentFps_ = 0.0;
     procAccMs_ = 0.0; procFrames_ = 0; procMsAvg_ = 0.0;   // 单帧处理耗时统计
+    procDetail_.clear();
+    for (double& value : stageAcc_) value = 0.0;
     frameInFlight_.store(false);   // 上一轮可能停在「已发未确认」
     uiUpdateInFlight_.store(false);
 
-    currentStatus_.state = DetectionStatus::Idle;
+    currentStatus_ = DetectionStatus{}; // 新一轮检测不沿用旧耗时与状态提示。
+    currentStatus_.state = DetectionStatus::Lost; // 已启动、尚未获得可靠位姿。
+    currentStatus_.serialEnabled = enableSerial_;
     if (enableSerial_ && transmitter_) {
         if (transmitter_->isConnected()) {
             currentStatus_.serialState = DetectionStatus::LinkConnected;
@@ -413,6 +425,14 @@ void DetectionWorker::start(const DetectionConfig& config)
     processTimer_->start(interval);
 
     running_ = true;
+    emit statusChanged(currentStatus_); // 无首帧/未启用串口也能同步运行状态。
+    if (enableSerial_ && transmitter_) {
+        serialPollTimer_ = new QTimer(this);
+        serialPollTimer_->setInterval(100);
+        connect(serialPollTimer_, &QTimer::timeout, this, &DetectionWorker::pollSerial);
+        serialPollTimer_->start();
+        pollSerial();
+    }
 }
 
 void DetectionWorker::stop()
@@ -437,7 +457,10 @@ void DetectionWorker::stop()
     currentStatus_.serialRetrying = false;
     currentStatus_.txHz = 0;
     currentStatus_.serialEnabled = false;   // 已停止：状态栏回到"按开关显示"那套
-    emit statusChanged(currentStatus_);
+    if (!stoppedNotified_) {
+        stoppedNotified_ = true;
+        emit statusChanged(currentStatus_);
+    }
 }
 
 // ─── Frame Processing ──────────────────────────────────────────────
@@ -520,15 +543,11 @@ void DetectionWorker::processNextFrame()
         if (procFrames_ > 0) {
             procMsAvg_ = procAccMs_ / procFrames_;
             const double inv = 1.0 / procFrames_;
-            char buf[256];
-            std::snprintf(buf, sizeof(buf),
-                "阶段(ms/帧): 灰度+ROI %.1f · 检测 %.1f · 位姿 %.1f · 融合 %.1f · "
-                "制导 %.1f · 量测+CSV %.1f · 快照+emit %.1f   ⇒ 处理 %.1f ms",
+            procDetail_ = ui_tooltips::processingDetails({
                 stageAcc_[PS_GRAY] * inv, stageAcc_[PS_DETECT] * inv,
                 stageAcc_[PS_ESTIMATE] * inv, stageAcc_[PS_FUSE] * inv,
                 stageAcc_[PS_CTRL] * inv, stageAcc_[PS_CSV] * inv,
-                stageAcc_[PS_EMIT] * inv, procMsAvg_);
-            procDetail_ = buf;
+                stageAcc_[PS_EMIT] * inv}, procMsAvg_).toStdString();
             for (double& v : stageAcc_) v = 0.0;
             procAccMs_ = 0.0;
             procFrames_ = 0;
@@ -952,15 +971,6 @@ void DetectionWorker::processNextFrame()
     if (uiUpdateInFlight_.compare_exchange_strong(uiExpected, true))
         emit uiFrameReady(snapForEmit, s);
 
-    // 实时串口收发（跟随检测）：把最近一帧 TX hex + 自上次以来的 RX 原始字节发给 GUI
-    if (transmitter_ && enableSerial_) {
-        std::string tx, rx;
-        if (transmitter_->takeTraffic(tx, rx))
-            // RX 是原始字节，不能按 UTF-8 解码；否则 0x80–0xFF 等字节会变成替换字符。
-            emit serialTraffic(QString::fromStdString(tx),
-                               QString::fromLatin1(rx.data(), static_cast<qsizetype>(rx.size())));
-    }
-
     lap(PS_EMIT);   // 快照 + GUI/串口信号（显示帧要预缩放 + QImage 拷贝）
 
     // 单帧处理耗时收尾（起点 tProc0 在读到帧之后，故不含等帧）：
@@ -1035,6 +1045,7 @@ DetectionSnapshot DetectionWorker::buildSnapshot(
 
 void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
 {
+    const bool wasGuidanceEnabled = filterConfig_.pid.enabled;
     const bool current_v2 = filterConfig_.guidance_v2_enabled;
     const bool current_v3 = filterConfig_.guidance_v3_enabled;
     filterConfig_ = fc;
@@ -1049,6 +1060,18 @@ void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
     // 关掉制导即视为退出介入：重新打开时回到"首次锁定前不发帧"，而不是拿
     // 关闭前的陈旧指令角当回中起点。
     if (!fc.pid.enabled) {
+        if (wasGuidanceEnabled && transmitter_) {
+            transmitter_->discardTarget();
+            // 更高序号的不可用通知请求飞控交回控制；若丢包，旧目标仍由 TTL 兜底。
+            AttitudeTarget stopTarget;
+            stopTarget.session_id = guidanceSession_;
+            stopTarget.seq = ++guidanceSeq_;
+            stopTarget.timestamp_ms = static_cast<uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0_).count());
+            stopTarget.usable = false;
+            transmitter_->sendTarget(stopTarget);
+        }
         pidGuidance_.reset();
         guidanceEngaged_ = false;
         lastTarget_ = AttitudeTarget{};
@@ -1064,6 +1087,11 @@ void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
 
 void DetectionWorker::cleanup()
 {
+    if (serialPollTimer_) {
+        serialPollTimer_->stop();
+        delete serialPollTimer_;
+        serialPollTimer_ = nullptr;
+    }
     if (serialRetryTimer_) {
         serialRetryTimer_->stop();
         serialRetryTimer_->disconnect();
@@ -1081,11 +1109,34 @@ void DetectionWorker::cleanup()
     if (tf_) { tag36h11_destroy(tf_); tf_ = nullptr; }
     fusionPipeline_.reset();
     captureThreadA_.reset();
+    videoCapture_.reset(); // 停止立即释放视频文件，后续可替换/删除或重新打开。
     framesLogger_.close();
     tagsLogger_.close();
 }
 
 // ─── Serial auto-retry ─────────────────────────────────────────────
+
+void DetectionWorker::pollSerial()
+{
+    if (!running_ || !enableSerial_ || !transmitter_) return;
+    const DetectionStatus before = currentStatus_;
+    currentStatus_.serialEnabled = true;
+    applyLinkState(currentStatus_);
+    if (before.serialEnabled != currentStatus_.serialEnabled ||
+        before.serialState != currentStatus_.serialState ||
+        before.serialPort != currentStatus_.serialPort ||
+        before.serialReason != currentStatus_.serialReason ||
+        before.serialRetrying != currentStatus_.serialRetrying ||
+        before.serialRetryAttempt != currentStatus_.serialRetryAttempt ||
+        before.txHz != currentStatus_.txHz) {
+        emit statusChanged(currentStatus_);
+    }
+    std::string tx, rx;
+    if (transmitter_->takeTraffic(tx, rx))
+        // Latin-1 按字节保留 0x00–0xFF；GUI 按原始字节显示。
+        emit serialTraffic(QString::fromStdString(tx),
+                           QString::fromLatin1(rx.data(), static_cast<qsizetype>(rx.size())));
+}
 
 void DetectionWorker::startSerialRetryTimer()
 {
@@ -1157,9 +1208,7 @@ void DetectionWorker::onSerialRetryTimeout()
     // A concurrent internal write-loss reconnect may have already restored
     // the link since the timer was armed — don't force a redundant reopen.
     if (transmitter_->isConnected()) {
-        serialRetryAttempt_ = 0;
-        serialWasConnected_ = true;
-        if (serialRetryTimer_) serialRetryTimer_->stop();
+        pollSerial();
         return;
     }
     serialRetryAttempt_++;

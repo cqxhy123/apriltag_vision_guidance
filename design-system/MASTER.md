@@ -1,237 +1,41 @@
-# AprilTag Flight GUI — Design System (MASTER)
+# AprilTag 界面规范
 
-Authoritative spec for the BUAA water-flight AprilTag landing-guidance GUI.
-Supersedes the previous NVIDIA-Isaac/HUD aesthetic. Do not regress toward
-glow/glass/neon; the operator reads this under **outdoor bright light during
-real flight**.
+适用于 Windows 地面站的调试模式和飞行实时监控。操作和参数含义见 [README](../README.md)、[参数说明](../docs/ui_parameters.md)。
 
-## 1. Product facts (locked 2026-09-07)
+## 页面
 
-- Role: **auxiliary situational display** — operator's attention is on the
-  aircraft/controller; this screen is glanced every few seconds.
-- Control: PC vision closes the position loop and sends roll/pitch attitude
-  targets plus yaw-rate target; the flight controller keeps the high-rate
-  attitude loop. RC AUX1 grants authority and throttle always remains manual.
-  The GUI is a **read-only monitor** during flight (start/stop detection +
-  serial reconnect are the only actions, top bar).
-- Operator: the developer (but keep it self-evident, minimal jargon).
-- Data: **multiple continuous quantities**, to be redefined by the user later.
-  The readout must therefore be **config-driven channels**, not hardcoded
-  metrics.
-- Environment: 13–16" laptop, ~1080p, outdoor strong light.
-- Theme: **dark only** (light theme removed).
-- Modes: **Flight view** (this spec) vs **Debug view** (existing full tooling —
-  charts, 3D, calibration — reorganized later; adopt the same tokens/QSS).
+- 调试模式：左侧参数 / 串口入口，底部视频与三维小窗。
+- 飞行模式：大三维视图、右下视频画中画和任务概览，没有独立数据显示页。
+- 顶部：开始、停止、模式切换、检测和通信状态；飞行模式隐藏 LAT 与相机详细参数。
+- 标定：设备选择器中的模态向导，使用捕获按钮或预览区空格采样。
+- 模式切换只改变布局，不改变检测或遥控授权。MANUAL/AUTO 由飞控 AUX1 决定。
 
-## 2. Principles
+## 颜色与控件
 
-1. Quiet when nominal, loud only on state change. No idle animation.
-2. FPV/OSD-style high-contrast flat dark. No backdrop glass, glow, gradients,
-   or neon thin text.
-3. State is never color alone: always **text + glyph + color** (3 codes).
-4. Data plane and decoration plane are separate; flight view is data only.
-5. Large tabular numerals; spacing scale 8 px; heavy negative space.
-6. 大气 = restraint + rhythm, not effects.
+使用单一暗色主题。颜色来源为 `include/gui/theme.h`，控件样式为 `assets/style_dark.qss`。
 
-## 3. Color tokens (dark only, contrast-verified)
+| 角色 | 颜色 |
+|---|---|
+| 背景 | `#0A0F14` |
+| 面板 | `#121A22` |
+| 输入与按钮底色 | `#1A242E` |
+| 主要文字 | `#FFFFFF` |
+| 次要文字 | `#C6D0DA` |
+| 辅助说明 | `#93A3B3` |
+| 正常 / 警告 / 故障 | `#34D399` / `#FBBF24` / `#F87171` |
 
-| Token | Value | Use | Contrast on bg |
-|---|---|---|---|
-| `bg` | `#0A0F14` | global background | — |
-| `panel` | `#121A22` | cards / readout wells | — |
-| `panelElev` | `#1A242E` | raised well / pressed | — |
-| `textPrimary` | `#FFFFFF` | values / titles | ~16:1 |
-| `textSecondary` | `#C6D0DA` | labels / units | ~9:1 |
-| `textTertiary` | `#93A3B3` | hints (never data values) | ≥5:1 |
-| `hairline` | `#2A3642` | dividers only (not information) | low, by design |
-| `ok` | `#34D399` | locked / nominal | used as large fill w/ dark text |
-| `warn` | `#FBBF24` | predictive / degraded | fill w/ dark text |
-| `crit` | `#F87171` | lost / fault | fill w/ dark text or full alert |
-| `focus` | `#FFFFFF` | keyboard focus ring | high |
+常规按钮使用中性色，开始、停止、模式切换保持一致尺寸和样式。应用按钮白底深色文字。面板圆角 10 px，按钮和输入框 6 px，状态标识 8 px。禁止玻璃、发光、霓虹和背景渐变。
 
-Rules:
-- Semantic colors are **large fills / chips / status dots only** — never thin
-  text or hairlines.
-- All data values are `textPrimary` white. Accent color is not used for data.
-- Keep 3D axes / charts hues usable (debug), but muted, not neon; they are not
-  in the flight readout path.
+中文使用系统 UI 字体，数字保持等宽排布；数值、单位、标题有明确层级。状态必须带文字，不仅依赖颜色。失效读数显示占位符，不显示为可信的新数据。
 
-## 4. Type scale (13–16" laptop)
+## 操作反馈
 
-| Role | Size | Weight | Face |
-|---|---|---|---|
-| Hero channel value | 64–72 px | 700–800 | tabular numerals |
-| Secondary channel value | 40 px | 600 | tabular numerals |
-| Channel label / unit | 15–16 px | 400–500 | `Microsoft YaHei UI` |
-| Status pill text | 16–18 px | 600 | UI face |
-| Top-bar meta | 13–14 px | 400 | UI face |
+启动或停止未完成时禁用重复操作。检测期间锁定图像算法和串口连接设置，保留制导整定与速度平滑。标定计算期间禁用重复计算；失败时允许重试。
 
-Numbers must be tabular (no per-digit width jump) so values do not jitter.
+参数输入遵守实际范围，明确区分输入、应用和保存。恢复默认只改变输入框，点应用后生效。保存失败必须提示。
 
-## 5. Status state machine (flight view)
+## 悬停提示
 
-Single global status pill + per-channel validity.
+文案集中在 `include/gui/tooltip_text.h`，界面通过键引用。先说明用途，再说明调整影响，必要时补单位、范围和限制。参数标签和输入框显示相同说明。
 
-| State | Text | Glyph | Fill | Behavior |
-|---|---|---|---|---|
-| `idle` | 未启动 | ◌ | neutral panel | before start |
-| `search` | 搜索标签 | ◌ | neutral | start, no lock yet |
-| `predict` | 预测跟踪 | ▲ | `warn` | lock recently lost, extrapolating |
-| `locked` | 已锁定 | ● | `ok` | confidence ≥ threshold |
-| `lost` | 信号丢失 | ✕ | `crit` | sustained no data → top alert bar + optional tone |
-
-- Per-channel: value shows white; a channel with no valid sample shows `--`
-  amber inside **that card only**.
-- Global (lock lost / serial down) escalates to the top **alert band**; not
-  every card.
-
-## 6. Flight view layout
-
-```
-┌──────────────────────────────────────────────────────────┐
-│ [● 已锁定]  [状态机文本]      FPS · 串口 ▪▪  [开始/停止]  │ top bar 48px
-├──────────────────────────────────────────────────────────┤
-│   ┌────────────────────────┐  ┌──────────────────────┐   │
-│   │ CHANNEL (hero, large)  │  │ CHANNEL (hero)       │   │ row 1: up to 2 primary
-│   │       12.45  m         │  │       0.31   rad      │   │
-│   └────────────────────────┘  └──────────────────────┘   │
-│   ┌────────┐ ┌────────┐ ┌────────┐ ┌────────┐           │
-│   │ ch3     │ │ ch4     │ │ ch5     │ │ ch6     │       │ row 2: 3–4 secondary
-│   └────────┘ └────────┘ └────────┘ └────────┘           │
-│                                        ┌──────────────┐  │
-│                                        │ PiP video    │  │ bottom-right, 320×180
-│                                        └──────────────┘  │
-└──────────────────────────────────────────────────────────┘
-```
-
-- Channel = `[label (small, top)] [value + unit (big)] [validity edge]`.
-- Which channels show, and which are hero vs secondary, is driven by
-  `config/flight_channels.txt` (see §8).
-- Video PiP is optional (config/UI toggle), collapsible, click-to-expand.
-- Escape hatch: critical alert band across the top, dismiss on acknowledge.
-
-## 7. Channel data model
-
-- One struct: `key (source binding) · label (zh) · unit · decimals · format ·
-  size (hero|normal) · enabled`.
-- GUI subscribes to a snapshot (DetectionSnapshot today; re-bind later without
-  layout change) and maps `key → double/bool`.
-- Values rendered only when source says valid; else `--`.
-
-## 8. Legacy config (config/flight_channels.txt; unused by current flight page)
-
-Follow the existing `tag_config`/`filter_config` parsing style. Fields per row,
-`#` comments, invalid rows skipped with a warning (mirror `read_tag_config`).
-
-## 9. Motion & attention
-
-- Idle: no motion. Transitions on state change only (≤150 ms crossfade/scale).
-- Alert: alert band appears immediately; optional short `QSoundEffect`.
-- Respect a single global status, not per-widget color spam.
-
-## 10. Anti-patterns (do not)
-
-- Translucent "glass" cards over live video.
-- Neon cyan/green as data text; colored thin rules for semantics.
-- Relying on color alone for locked/lost.
-- Idle shimmer/scroll/breathing effects.
-- More than two accent hues anywhere on the flight view.
-- Non-tabular numerals for changing values.
-
-## 11. Deltas after implementation (2026-09-07) — authoritative
-
-Decisions made during implementation; where they differ from earlier sections,
-these win.
-
-### Single dark theme (shipped)
-- Light theme removed entirely: `assets/style_light.qss` deleted, qrc has only
-  `style_dark.qss`, `ThemeManager` is dark-only (`activeQssPrefix` only). No
-  runtime theme toggle.
-- `include/gui/theme.h` is dark-only; semantic colours are large-fill tokens,
-  not thin text.
-
-### Controls & module edges (QSS v2)
-- Radius scale: cards / menus / popups = 10 px; status pill = 8 px;
-  buttons / inputs (spin, combo, line edit, tool) = 6 px.
-- Cards & group boxes & flight cards: bg `#121A22`, border `#2E3B47`,
-  **1 px top light `#40505E`** to lift the module off the background (no glass).
-- Hairline dividers `#222C37`; scrollbar handles `#3A4753`.
-- **Buttons are neutral** (bg `#1A242E`, border `#2E3B47`, radius 6, ~26 px hit).
-  Hover `#24303D`/border `#4A5A68`, pressed `#2A3642`, focus = 1 px white ring,
-  disabled = desaturated. Semantic colours are NOT used on generic buttons.
-- **The three system-bar buttons (开始 / 停止 / 模式切换) share one class
-  `QPushButton#actionBtn`** — identical geometry/font/hover/pressed. Meaning is
-  carried by icon glyph + text, icons are one neutral colour
-  (`tintedIcon` in `main_window.cpp`: `play` / `stop` / `columns`).
-- Primary action (`#applyButton`) = white fill, near-black text.
-
-### Flight view (shipped)
-- Two pages in a `QStackedWidget`: index 0 = Debug, index 1 = `MonitorPage`.
-  Switch with the system-bar mode button; `--flight` opens the monitor directly.
-- `MonitorPage` contains the large 3D scene, camera PiP and task overview.
-  The older `FlightView` data page and its `config/flight_channels.txt` layout
-  are not used by the current executable.
-
-## 11b. Current page architecture (2026-09-08, supersedes §11/§13/§14)
-
-Two mode pages sit behind `modeStack_`. Only Debug has a left rail. The
-system-bar mode button shows the **current** mode name; clicking switches.
-`--flight` starts in flight mode.
-
-- **调试模式** rail = `参数 / 串口` (two embedded tool pages, NOT dialogs). Main area
-  shows the active tool page; an always-visible bottom PIP
-  strip holds the live camera + 3D (`VideoWidget` + `Pose3DWidget`, both ~320×176).
-  Charts full page removed (Qt6::Charts dropped). 标定没有常驻页：它只在
-  「开始 / 打开摄像头 → 设备选择器 → 新建设备…/重新标定…」里由模态
-  `CalibrationDialog` 发起（2026-09-20 起）。
-- **飞行模式**只有 `MonitorPage` 实时监控：large 3D + bottom-right camera PiP
-  overlay + task overview. 改参数回调试模式的「参数」页；运行中 PID 仍可热更。
-- Data routing: every frame feeds BOTH live views (`videoWidgetA_` debug PIP +
-  `flightCamPiP_`) and BOTH 3D views; `MonitorPage` receives pose/status updates.
-- 参数编辑 = `SettingsWidget`，唯一条目是调试 rail「参数」内嵌页（飞行侧那个模态
-  `SettingsDialog` 已于 2026-09-20 删除）。标定 = `CalibrationWizardWidget`，唯一宿主是
-  模态 `CalibrationDialog`（2026-09-20 起调试页无标定页；相机只在对话框打开期间被占用）。
-- Serial connect feedback is a tri-state (Ok/Warn/Error) label in the system bar
-  and in each `SerialPanel` state line; the worker auto-retries a failed/dropped
-  link on a 2 s timer and reports a Chinese failure reason.
-- `SerialPanel` (both instances) is **跟随检测 only** — no port/terminal mode.
-  Live TX/RX hex text + 清空 + state line; `followTraffic` gates on `isVisible()`.
-
-## 12. Follow-ups (not yet done)
-- Per-button semantic tint option (e.g. faint red on 停止) intentionally left
-  neutral for strict uniformity — revisit only if a flight test shows confusion.
-
-## 13. Deltas — parameter & serial split, help (2026-09-07)
-
-> Superseded by §11b (page architecture, 2026-09-08). Kept for history only.
-
-- **参数设置 is separate from 设置 now.** `SettingsDialog` holds filter +
-  detection parameters only. Serial (port/baud) moved to a new small
-  `SerialDialog`.
-  - Entries: 参数 → 文件 → 参数设置… or Debug-rail **参数** button.
-    Serial → 设置 → 串口设置… or Debug-rail **串口** button.
-  - Filter params still hot-update; detection + serial take effect next start.
-    Dialogs lock while detection is running.
-- The in-app help (帮助 → 使用说明, `src/gui/help_guide.cpp`) now documents the
-  current UI: flight/debug modes, the debug rail, `--flight`, and the
-  parameter/serial pages. Global Ctrl shortcuts were removed; calibration
-  retains Space capture when focus is on the preview or capture button.
-- Debug rail tools are now 参数 / 串口 (标定页于 2026-09-20 移除：标定改为设备选择器里的模态对话框).
-
-## 14. Deltas — serial monitor panel replaces the serial dialog (2026-09-07)
-
-> Serial panel behavior superseded by §11b (2026-09-08): 独立终端 mode removed;
-> the panel is 跟随检测 only. Kept for history only.
-
-- Removed the top-menu entries `文件 → 参数设置…` and `设置 → 串口设置…`.
-  - 参数: only via the Debug-rail **参数** button (`SettingsDialog`).
-  - 串口: the modal `SerialDialog` is gone, superseded by a **persistent
-    `SerialPanel`** docked at the bottom of the Debug view (rail **串口**
-    toggles it). Modes: **跟随检测** (mirrors the live detection link) and
-    **独立终端** (own `SerialLink`, manual text send + receive).
-- Follow-detection live traffic: `FixedRateTransmitter::takeTraffic()` snapshots
-  the last successfully-sent target-attitude frame (MSG_GUIDANCE_TARGET, hex) and raw RX bytes read by the
-  transmitter loop thread; `DetectionWorker` polls it per frame and emits
-  `serialTraffic(QString,QString)` (queued) → `SerialPanel::followTraffic`.
-- 设置 menu now only holds 串口发送 / CSV 日志 toggles.
-
+CAM、LAT 等动态信息由统一格式函数生成；停止和新一轮启动时清除旧耗时。TX 说明只是本机写入，不代表飞控收到或进入 AUTO。关键状态不能只放在悬停提示里。

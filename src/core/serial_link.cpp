@@ -1,4 +1,6 @@
 #include "serial_link.h"
+#include <chrono>
+#include <algorithm>
 
 #ifdef _WIN32
 
@@ -51,6 +53,20 @@ bool SerialLink::open(const char* port, int baud) {
     dcb.ByteSize = 8;
     dcb.Parity   = NOPARITY;
     dcb.StopBits = ONESTOPBIT;
+    // 二进制透传必须显式关闭流控/字节过滤；驱动可能沿用串口助手的旧设置。
+    dcb.fBinary = TRUE;
+    dcb.fParity = FALSE;
+    dcb.fOutxCtsFlow = FALSE;
+    dcb.fOutxDsrFlow = FALSE;
+    dcb.fDtrControl = DTR_CONTROL_DISABLE;
+    dcb.fDsrSensitivity = FALSE;
+    dcb.fTXContinueOnXoff = TRUE;
+    dcb.fOutX = FALSE;
+    dcb.fInX = FALSE;
+    dcb.fErrorChar = FALSE;
+    dcb.fNull = FALSE;
+    dcb.fRtsControl = RTS_CONTROL_DISABLE;
+    dcb.fAbortOnError = FALSE;
     if (!SetCommState(h, &dcb)) { last_error = "config_failed"; close(); return false; }
     last_port = port;
     last_baud = baud;
@@ -80,18 +96,44 @@ int SerialLink::receive(char* buf, int max_len) {
     return 0;
 }
 
-bool SerialLink::write(const uint8_t* data, int len) {
+bool SerialLink::write(const uint8_t* data, int len, int timeout_ms) {
     if (h == INVALID_HANDLE_VALUE || len <= 0) return false;
     // 驱动缓冲接近满时 WriteFile 可能只写一部分：把剩余字节补完，别让对端收到
     // 截断帧（截断帧只能靠 0xAA55 重扫恢复，等于白丢一帧）。
     int sent = 0;
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(std::clamp(timeout_ms, 0, 200));
     while (sent < len) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) {
+            last_error = "write_failed";
+            PurgeComm(h, PURGE_TXABORT | PURGE_TXCLEAR);
+            return false;
+        }
+        COMMTIMEOUTS to = {};
+        to.ReadIntervalTimeout = MAXDWORD;
+        to.WriteTotalTimeoutConstant = static_cast<DWORD>(remaining);
+        if (!SetCommTimeouts(h, &to)) {
+            last_error = "write_failed";
+            PurgeComm(h, PURGE_TXABORT | PURGE_TXCLEAR);
+            return false;
+        }
         DWORD written = 0;
         if (!WriteFile(h, data + sent, (DWORD)(len - sent), &written, NULL))
+        {
+            last_error = "write_failed";
+            PurgeComm(h, PURGE_TXABORT | PURGE_TXCLEAR); // 清掉失败帧的待发尾部
             return false;
-        if (written == 0) return false;   // 写超时可能返回 0 字节，防死循环
+        }
+        if (written == 0) {
+            last_error = "write_failed";
+            PurgeComm(h, PURGE_TXABORT | PURGE_TXCLEAR);
+            return false;
+        }
         sent += (int)written;
     }
+    last_error.clear();
     return true;
 }
 

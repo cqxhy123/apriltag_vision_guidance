@@ -4,7 +4,7 @@ cd /d "%~dp0\.."
 
 set "BUILD_DIR=build_qt"
 set "STAGING_DIR=%CD%\packaged\staging"
-set "VERSION=1.0.1"
+set "VERSION=1.0.2"
 
 echo.
 echo ========================================

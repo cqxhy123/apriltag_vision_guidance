@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "platform_utils.h"
 #include "help_guide.h"
+#include "tooltip_text.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -19,11 +20,14 @@
 #include <QIcon>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <QStackedWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QButtonGroup>
 #include <QTimer>
+#include <QScopedValueRollback>
+#include <QScopeGuard>
 
 #include "device_picker_dialog.h"
 #include "device_store.h"
@@ -91,13 +95,14 @@ MainWindow::MainWindow(QWidget* parent)
     setupMenus();
     setupWorker();
     loadSettings();
+    updateDetectionControls();
     applyTheme();
 
     // 空闲时也刷新端口提示；否则 USB 插拔后状态栏会一直显示启动时的枚举结果。
     auto* portHintTimer = new QTimer(this);
     portHintTimer->setInterval(2500);
     connect(portHintTimer, &QTimer::timeout, this, [this]() {
-        if (lastState_ == DetectionStatus::Idle) {
+        if (!detectionBusy_) {
             DetectionStatus idle;
             renderSerialState(idle);
         }
@@ -248,13 +253,13 @@ void MainWindow::setupUi()
 
     distLabel_ = new QLabel("-- m");
     distLabel_->setObjectName("statusDist");
-    distLabel_->setToolTip("相机到竖直板的垂直距离(沿光轴) ≈ 前向 px；与 PID 期望悬停 D 对照（EWMA 滤波后）");
+    distLabel_->setToolTip(ui_tooltips::text("distance"));
     confLabel_ = new QLabel("置信:--%");
     confLabel_->setObjectName("statusConf");
-    confLabel_->setToolTip("融合置信度 0~100% = min(1, 标签总面积/ref_area)");
+    confLabel_->setToolTip(ui_tooltips::text("confidence"));
     tagQtyLabel_ = new QLabel("标签:--");
     tagQtyLabel_->setObjectName("statusTagQty");
-    tagQtyLabel_->setToolTip("识别标签数/总数 · RPE=最大重投影误差(px)，越小越准");
+    tagQtyLabel_->setToolTip(ui_tooltips::text("tag_count"));
 
     auto sep = []() {
         auto* s = new QLabel("·");
@@ -295,7 +300,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     // ── LIVE indicator ──────────────────────────────────────────────
     sysLiveLabel_ = new QLabel("● IDLE");
     sysLiveLabel_->setObjectName("sysLiveIdle");  // starts idle
-    sysLiveLabel_->setToolTip("仅表示检测是否运行；标签锁定状态请看任务概览。");
+    sysLiveLabel_->setToolTip(ui_tooltips::text("live"));
     row->addWidget(sysLiveLabel_);
 
     // Helper: metric = LABEL: VALUE pair
@@ -319,18 +324,15 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
         row->addWidget(sep);
     };
 
-    addMetric("FPS", sysFpsValue_, "sysMetricAccent", "每秒处理的帧数（越高越流畅）");
+    addMetric("FPS", sysFpsValue_, "sysMetricAccent", ui_tooltips::text("fps"));
     addMetric("CAM", sysCamValue_, "sysMetricValue",
-              "采集源 · 实际分辨率 · 协商后端 · 实测采集帧率（与 FPS 对照可分辨瓶颈在采集侧还是检测/显示侧）",
+              ui_tooltips::text("camera"),
               &sysCamLabel_);
-    latTipBase_ = "检测帧间隔（≈1000/检测FPS，并非端到端延迟）· 处理 = 单帧计算耗时（不含等帧）· "
-                  "吃紧时附 UI = GUI 线程每帧刷新耗时。处理+唤醒间隔超过相机周期就会掉一半帧。"
-                  "悬浮可见分项明细";
-    addMetric("LAT", sysLatencyValue_, "sysMetricValue", latTipBase_,
+    addMetric("LAT", sysLatencyValue_, "sysMetricValue", ui_tooltips::text("latency"),
               &sysLatencyLabel_, &sysLatencySeparator_);
     sysTxLabel_ = new QLabel("TX --");
     sysTxLabel_->setObjectName("sysMetricLabel");
-    sysTxLabel_->setToolTip("实测下行帧率：每秒真正写到串口线上的协议帧数（MSG_GUIDANCE_TARGET + MSG_POSE_FEEDBACK 各算一帧）。两帧都开时约为视觉帧率的 2 倍；不是发送线程的轮询节拍。");
+    sysTxLabel_->setToolTip(ui_tooltips::text("tx_rate"));
     row->addWidget(sysTxLabel_);
     auto* sepTx = new QLabel("·");
     sepTx->setObjectName("sysSeparator");
@@ -338,7 +340,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
 
     sysSerialLabel_ = new QLabel("串口 --");
     sysSerialLabel_->setObjectName("sysMetricLabel");
-    sysSerialLabel_->setToolTip("串口三态：绿=已连接 · 黄=自动重连 · 红=失败原因；未启用时右侧提示系统检测到的串口（每 2s 扫一次）");
+    sysSerialLabel_->setToolTip(ui_tooltips::text("serial_state"));
     row->addWidget(sysSerialLabel_);
     auto* sepSerial = new QLabel("·");
     sepSerial->setObjectName("sysSeparator");
@@ -358,8 +360,8 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
 
     sysStartBtn_ = makeBtn("开始", "actionBtn");
     sysStopBtn_  = makeBtn("停止", "actionBtn");
-    sysStartBtn_->setToolTip("开始检测");
-    sysStopBtn_->setToolTip("停止检测");
+    sysStartBtn_->setToolTip(ui_tooltips::text("start"));
+    sysStopBtn_->setToolTip(ui_tooltips::text("stop"));
     // Shared neutral icon colour — the glyph shape carries the meaning.
     sysStartBtn_->setIcon(tintedIcon("play", token::textPrimary()));
     sysStopBtn_->setIcon(tintedIcon("stop", token::textPrimary()));
@@ -373,7 +375,7 @@ void MainWindow::setupSystemBar(QVBoxLayout* rootLayout)
     // Button text mirrors the CURRENT mode (状态指示); clicking switches.
     flightModeBtn_ = makeBtn("调试模式", "actionBtn");
     flightModeBtn_->setIcon(tintedIcon("columns", token::textPrimary()));
-    flightModeBtn_->setToolTip("当前模式：调试。点击切换到飞行模式");
+    flightModeBtn_->setToolTip(ui_tooltips::mode(false));
     connect(flightModeBtn_, &QPushButton::clicked, this, [this]() {
         setFlightMode(!flightMode_);
     });
@@ -410,8 +412,8 @@ void MainWindow::updateCameraMetric(const QString& info)
             shown += QStringLiteral(" · ") + captureRate;
     }
     sysCamValue_->setText(shown);
-    const QString detail = QStringLiteral("采集源 · 实际分辨率 · 协商后端 · 实测采集帧率");
-    sysCamValue_->setToolTip(info == "--" ? detail : detail + QStringLiteral("\n") + info);
+    sysCamValue_->setToolTip(ui_tooltips::camera(info));
+    if (sysCamLabel_) sysCamLabel_->setToolTip(sysCamValue_->toolTip());
 }
 
 // Swap a label's objectName to a status-tier QSS class and force a restyle.
@@ -432,15 +434,15 @@ void MainWindow::setupMenus()
 {
     QMenu* fileMenu = menuBar()->addMenu("文件(&F)");
 
-    QAction* openCam = fileMenu->addAction("打开摄像头(&C)");
+    QAction* openCam = openCameraAction_ = fileMenu->addAction("打开摄像头(&C)");
     openCam->setIcon(tintedIcon("play", token::accentBlue()));
     connect(openCam, &QAction::triggered, this, &MainWindow::onOpenCamera);
 
-    QAction* openVideo = fileMenu->addAction("打开视频(&V)");
+    QAction* openVideo = openVideoAction_ = fileMenu->addAction("打开视频(&V)");
     connect(openVideo, &QAction::triggered, this, &MainWindow::onOpenVideo);
 
     fileMenu->addSeparator();
-    QAction* stopAct = fileMenu->addAction("停止(&S)");
+    QAction* stopAct = stopAction_ = fileMenu->addAction("停止(&S)");
     stopAct->setIcon(tintedIcon("stop", token::statusError()));
     connect(stopAct, &QAction::triggered, this, &MainWindow::onStop);
 
@@ -478,15 +480,18 @@ void MainWindow::applySettingsValues()
     serialPort_     = settingsWiz_->serialPort();   // 下次开始检测生效（与其它一致）
     serialBaud_     = settingsWiz_->serialBaud();
     enableSerial_   = settingsWiz_->serialEnabled();   // 串口开关的唯一入口（参数页）
+    const bool saved = saveSettings(); // 点击应用即落盘，不依赖程序正常退出。
     if (worker_)
         QMetaObject::invokeMethod(worker_, "updateFilterConfig",
             Qt::QueuedConnection, Q_ARG(FilterConfig, workFilter_));
     if (statusHintLabel_)
         statusHintLabel_->setText(lastState_ != DetectionStatus::Idle
-            ? "✓ 已应用：PID/速度滤波/量测开关立即生效；检测、串口与协议版本下次开始生效"
+            ? "✓ 已应用并保存：制导与速度平滑参数立即生效"
             : (enableSerial_
-                ? "✓ 参数已应用；飞控下行将在下次开始检测时启用，请核对端口与 AUX1 授权"
-                : "✓ 参数已应用；飞控下行未启用"));
+                ? "✓ 参数已应用并保存；飞控下行将在下次开始检测时启用，请核对端口与 AUX1 授权"
+                : "✓ 参数已应用并保存；飞控下行未启用"));
+    if (!saved && statusHintLabel_)
+        statusHintLabel_->setText("参数已应用，但保存失败；重启后可能无法恢复，请检查本机设置写入权限");
     if (lastState_ == DetectionStatus::Idle) {
         DetectionStatus idle;
         renderSerialState(idle);
@@ -499,6 +504,11 @@ void MainWindow::refreshSettingsWidget()
     if (!settingsWiz_) return;
     settingsWiz_->setValues(workFilter_, detectDecimate_,
                             detectThreads_, detectEdges_);
+    // 恢复值经控件校验/舍入后，以显示值作为运行和保存的唯一工作值。
+    workFilter_ = settingsWiz_->filterConfig();
+    detectDecimate_ = settingsWiz_->quadDecimate();
+    detectThreads_ = settingsWiz_->nThreads();
+    detectEdges_ = settingsWiz_->refineEdges();
     settingsWiz_->setSerialConfig(enableSerial_, serialPort_, serialBaud_);
 }
 
@@ -532,10 +542,29 @@ void MainWindow::setupWorker()
     workerThread_->start();
 }
 
+void MainWindow::updateDetectionControls()
+{
+    const bool canStart = !detectionBusy_ && !sourceDialogOpen_;
+    const bool canStop = detectionBusy_ && !stopPending_;
+    if (sysStartBtn_) sysStartBtn_->setEnabled(canStart);
+    if (openCameraAction_) openCameraAction_->setEnabled(canStart);
+    if (openVideoAction_) openVideoAction_->setEnabled(canStart);
+    if (sysStopBtn_) sysStopBtn_->setEnabled(canStop);
+    if (stopAction_) stopAction_->setEnabled(canStop);
+    if (settingsWiz_) settingsWiz_->setDetecting(detectionBusy_);
+}
+
 // ─── Detection Slots ──────────────────────────────────────────────────
 
 void MainWindow::onOpenCamera()
 {
+    if (detectionBusy_ || sourceDialogOpen_) return;
+    QScopedValueRollback<bool> dialogOpen(sourceDialogOpen_, true);
+    const auto restoreControls = qScopeGuard([this]() {
+        sourceDialogOpen_ = false;
+        updateDetectionControls();
+    });
+    updateDetectionControls();
     DevicePickerDialog dlgA(DevicePickerDialog::Mode::Camera, this);
     if (dlgA.exec() != QDialog::Accepted) return;
 
@@ -556,6 +585,13 @@ void MainWindow::onOpenCamera()
 
 void MainWindow::onOpenVideo()
 {
+    if (detectionBusy_ || sourceDialogOpen_) return;
+    QScopedValueRollback<bool> dialogOpen(sourceDialogOpen_, true);
+    const auto restoreControls = qScopeGuard([this]() {
+        sourceDialogOpen_ = false;
+        updateDetectionControls();
+    });
+    updateDetectionControls();
     DevicePickerDialog dlg(DevicePickerDialog::Mode::Video, this);
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -578,20 +614,28 @@ void MainWindow::onOpenVideo()
 
 void MainWindow::onStop()
 {
+    if (!detectionBusy_ || stopPending_) return;
+    stopPending_ = true;
+    updateDetectionControls();
     if (worker_)
         QMetaObject::invokeMethod(worker_, "stop", Qt::QueuedConnection);
     setWindowTitle("AprilTag 位姿检测");
     updateSysBarLive(false);
     if (statusHintLabel_)
-        statusHintLabel_->setText("参数：点「应用」生效；未点应用点「开始」会回退 · 检测/串口/CSV 下次开始生效");
+        statusHintLabel_->setText("正在停止检测，请等待设备释放完成…");
     if (sysFpsValue_)     sysFpsValue_->setText("--");
     updateCameraMetric("--");
-    if (sysLatencyValue_) sysLatencyValue_->setText("--");
+    if (sysLatencyValue_) {
+        sysLatencyValue_->setText("--");
+        sysLatencyValue_->setToolTip(ui_tooltips::latency());
+    }
+    if (sysLatencyLabel_) sysLatencyLabel_->setToolTip(ui_tooltips::latency());
     // 状态栏其余标签由 worker 的 Idle 状态统一复位（onStatusChanged）
 }
 
 bool MainWindow::startDetection(const DetectionConfig& config)
 {
+    if (detectionBusy_ || !worker_) return false;
     // 开始前回刷参数页到上次应用值：未点「应用」的改动在此丢弃，
     // 显示与实际使用都沿用上次应用值，二者保持一致。
     refreshSettingsWidget();
@@ -629,8 +673,10 @@ bool MainWindow::startDetection(const DetectionConfig& config)
     // 走到这里时它不可能还占着摄像头，故无需再显式让它放手。
     // （反过来：检测正在跑时去「重新标定」会打不开摄像头 —— 标定预览会
     //   明说“可能正被其他程序占用”并给「重试摄像头」；先按停止即可。）
-    if (worker_)
-        QMetaObject::invokeMethod(worker_, "stop", Qt::QueuedConnection);
+    detectionBusy_ = true;
+    stopPending_ = false;
+    updateDetectionControls(); // 提交开始即锁定，不能等到首帧才锁。
+    if (statusHintLabel_) statusHintLabel_->setText("正在启动检测，请等待摄像头或视频就绪…");
     QMetaObject::invokeMethod(worker_, "start", Qt::QueuedConnection, Q_ARG(DetectionConfig, cfg));
 
     QString title = "AprilTag 检测";
@@ -644,6 +690,7 @@ bool MainWindow::startDetection(const DetectionConfig& config)
 
 void MainWindow::onDetectionData(const DetectionSnapshot& snapshot)
 {
+    if (!detectionBusy_ || stopPending_) return;
     ScopedGuiCost _guiCost(&guiCostAccMs_);
 
     if (pose3D_)       pose3D_->updatePose(snapshot);   // debug PIP 3D
@@ -660,6 +707,10 @@ void MainWindow::onUiFrameReady(const DetectionSnapshot& snapshot, const Detecti
 
 void MainWindow::onFrameReady(const QImage& frame)
 {
+    if (!detectionBusy_ || stopPending_) {
+        if (worker_) worker_->frameAcknowledged();
+        return;
+    }
     ScopedGuiCost _guiCost(&guiCostAccMs_);
 
     // Live feed is always routed to both live views (debug bottom PIP camera
@@ -681,7 +732,10 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
 
     // ── Idle: stop / start gap — reset UI cleanly, don't fake "running" ──
     if (nowIdle) {
-        if (!wasIdle) {
+        if (!wasIdle || detectionBusy_) {
+            detectionBusy_ = false;
+            stopPending_ = false;
+            updateDetectionControls();
             lastState_ = DetectionStatus::Idle;
             guiCostAccMs_ = 0.0;      // 会话结束：GUI 耗时读数一并归零
             guiCostEwmaMs_ = 0.0;
@@ -691,8 +745,10 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
             if (sysFpsValue_)     sysFpsValue_->setText("--");
             if (sysLatencyValue_) {
                 sysLatencyValue_->setText("--");
+                sysLatencyValue_->setToolTip(ui_tooltips::latency());
                 applyStatusTier(sysLatencyValue_, "sysMetric", "");
             }
+            if (sysLatencyLabel_) sysLatencyLabel_->setToolTip(ui_tooltips::latency());
             distLabel_->setText("-- m");
             confLabel_->setText("置信:--%");
             tagQtyLabel_->setText("标签:--");
@@ -715,6 +771,9 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
         }
         return;
     }
+
+    // 停止前已排入 GUI 队列的状态不能把界面重新变为运行中。
+    if (!detectionBusy_ || stopPending_) return;
 
     // ── Entering running state — driven only by real worker status ──
     if (wasIdle) {
@@ -750,9 +809,8 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
             txt += QString(" · UI %1 ms").arg(guiCostEwmaMs_, 0, 'f', 0);
         sysLatencyValue_->setText(txt);
         // 分项明细（每秒刷新）放 tooltip：悬浮 LAT 即可看到处理耗时花在哪一段
-        if (!status.procDetail.empty())
-            sysLatencyValue_->setToolTip(latTipBase_ + QStringLiteral("\n\n")
-                                         + QString::fromStdString(status.procDetail));
+        sysLatencyValue_->setToolTip(ui_tooltips::latency(QString::fromStdString(status.procDetail)));
+        if (sysLatencyLabel_) sysLatencyLabel_->setToolTip(sysLatencyValue_->toolTip());
         // Latency matters more than raw FPS — highlight anomalies with the
         // same three-tier pattern used for confidence / tag quality.
         QString latTier = latMs <= 50.0 ? "" : latMs <= 100.0 ? "Warn" : "Error";
@@ -807,23 +865,23 @@ void MainWindow::renderSerialState(const DetectionStatus& status)
                   .arg(QString::fromStdString(status.serialPort));
         if (!workFilter_.pid.enabled)
             txt += " · PID 未启用(无下行)";
-        sysSerialLabel_->setToolTip(QString("已连接端口：%1；TX 显示实际写入帧率。").arg(
+        sysSerialLabel_->setToolTip(ui_tooltips::text("serial_connected").arg(
             QString::fromStdString(status.serialPort)));
         tier = "Ok";
         break;
     case DetectionStatus::LinkConnecting:
         txt = QString("串口 重连中(%1)").arg(status.serialRetryAttempt);
-        sysSerialLabel_->setToolTip("串口正在自动重连。");
+        sysSerialLabel_->setToolTip(ui_tooltips::text("serial_retry"));
         tier = "Warn";
         break;
     case DetectionStatus::LinkFailed:
         txt = QString("串口 %1").arg(QString::fromStdString(status.serialReason));
         if (status.serialRetrying && status.serialRetryAttempt > 0)
             txt += QString("·重试%1").arg(status.serialRetryAttempt);
-        sysSerialLabel_->setToolTip(QString("端口：%1；%2%3")
+        sysSerialLabel_->setToolTip(ui_tooltips::text("serial_failed")
             .arg(QString::fromStdString(status.serialPort),
                  QString::fromStdString(status.serialReason),
-                 status.serialRetrying ? "；正在自动重连" : ""));
+                 status.serialRetrying ? ui_tooltips::text("serial_retry_note") : QString()));
         tier = "Error";
         break;
     default:   // LinkIdle — 本次运行没启用串口，或检测已停止
@@ -837,7 +895,7 @@ void MainWindow::renderSerialState(const DetectionStatus& status)
             txt += hint.size() > 42
                 ? QString(" · 检测到 %1 个串口").arg(hint.count('/') + 1)
                 : hint;
-            sysSerialLabel_->setToolTip(QStringLiteral("串口三态：已连接 / 自动重连 / 失败。%1").arg(hint));
+            sysSerialLabel_->setToolTip(ui_tooltips::text("serial_idle").arg(hint.trimmed()));
         }
         break;
     }
@@ -897,13 +955,11 @@ void MainWindow::setFlightMode(bool flight)
     if (sysLatencyLabel_) sysLatencyLabel_->setVisible(!flight);
     if (sysLatencyValue_) sysLatencyValue_->setVisible(!flight);
     if (sysLatencySeparator_) sysLatencySeparator_->setVisible(!flight);
-    updateSysBarLive(lastState_ != DetectionStatus::Idle);
+    updateSysBarLive(detectionBusy_ && !stopPending_ && lastState_ != DetectionStatus::Idle);
 
     if (flightModeBtn_) {
         flightModeBtn_->setText(flight ? "飞行模式" : "调试模式");
-        flightModeBtn_->setToolTip(QString("当前模式：%1。点击切换到%2")
-            .arg(flight ? "飞行" : "调试")
-            .arg(flight ? "调试模式" : "飞行模式"));
+        flightModeBtn_->setToolTip(ui_tooltips::mode(flight));
     }
 }
 
@@ -921,7 +977,7 @@ void MainWindow::onDetectionError(const QString& msg)
     QMessageBox::warning(this, "检测错误", msg);
 }
 
-void MainWindow::saveSettings()
+bool MainWindow::saveSettings()
 {
     QSettings s("BUAA", "AprilTagTest");
     s.setValue("geometry", saveGeometry());
@@ -980,65 +1036,81 @@ void MainWindow::saveSettings()
     s.remove("poseFeedbackEnabled");
     s.remove("guidanceV2Enabled");
     s.remove("guidanceV3Enabled");
+    s.sync();
+    return s.status() == QSettings::NoError;
 }
 
 void MainWindow::loadSettings()
 {
     QSettings s("BUAA", "AprilTagTest");
+    const auto number = [&s](const char* key, double fallback) {
+        bool ok = false;
+        const double value = s.value(key, fallback).toDouble(&ok);
+        return ok && std::isfinite(value) ? value : fallback;
+    };
+    const auto integer = [&s](const char* key, int fallback) {
+        bool ok = false;
+        const int value = s.value(key, fallback).toInt(&ok);
+        return ok ? value : fallback;
+    };
+    const auto boolean = [&s](const char* key, bool fallback) {
+        const QString value = s.value(key, fallback).toString().trimmed().toLower();
+        if (value == "true" || value == "1") return true;
+        if (value == "false" || value == "0") return false;
+        return fallback;
+    };
     if (s.contains("geometry"))  restoreGeometry(s.value("geometry").toByteArray());
 
     enableSerial_   = false; // 不持久化：每次启动都回到关闭（安全默认）；旧注册表键已弃用
     enableCsv_      = true;  // 每次启动默认开启 CSV；会话内取消勾选仅对本次生效
 
     // Restore detection / serial params
-    detectDecimate_ = s.value("detectDecimate", 1.0).toDouble();
-    detectThreads_  = s.value("detectThreads",  2).toInt();
-    detectEdges_    = s.value("detectEdges",    1).toInt();
+    detectDecimate_ = number("detectDecimate", 1.0);
+    detectThreads_  = integer("detectThreads", 2);
+    detectEdges_    = integer("detectEdges", 1);
     serialPort_     = s.value("serialPort",     QString("auto")).toString();
     serialBaud_     = 115200;
 
     // Restore filter working params (default to the factory baseline read earlier)
-    workFilter_.alpha_min  = s.value("filterAlphaMin",     workFilter_.alpha_min).toDouble();
-    workFilter_.alpha_max  = s.value("filterAlphaMax",     workFilter_.alpha_max).toDouble();
-    workFilter_.vel_alpha  = s.value("filterVelAlpha",     workFilter_.vel_alpha).toDouble();
-    workFilter_.ref_area   = s.value("filterRefArea",      workFilter_.ref_area).toDouble();
-    workFilter_.reset_n    = s.value("filterResetN",       workFilter_.reset_n).toInt();
-    workFilter_.warmup_n   = s.value("filterWarmupN",      workFilter_.warmup_n).toInt();
-    workFilter_.max_rpe    = s.value("filterMaxRpe",       workFilter_.max_rpe).toDouble();
-    workFilter_.roi_margin = s.value("filterRoiMargin",    workFilter_.roi_margin).toDouble();
-    workFilter_.roi_full_frame_interval = s.value("filterRoiFfInterval",
-                                                  workFilter_.roi_full_frame_interval).toInt();
-    workFilter_.gate_enabled = s.value("filterGateEnabled", workFilter_.gate_enabled).toBool();
-    workFilter_.gate_slack_m = s.value("filterGateSlackM",  workFilter_.gate_slack_m).toDouble();
-    workFilter_.gate_k       = s.value("filterGateK",       workFilter_.gate_k).toDouble();
-    workFilter_.reacquire_n  = s.value("filterReacquireN",  workFilter_.reacquire_n).toInt();
-    workFilter_.joint_pnp_enabled  = s.value("filterJointPnpEnabled", workFilter_.joint_pnp_enabled).toBool();
-    workFilter_.joint_solve_eps_px = s.value("filterJointEpsPx",      workFilter_.joint_solve_eps_px).toDouble();
-    workFilter_.r_jump_max_deg     = s.value("filterRJumpMaxDeg",     workFilter_.r_jump_max_deg).toDouble();
+    workFilter_.alpha_min  = number("filterAlphaMin", workFilter_.alpha_min);
+    workFilter_.alpha_max  = number("filterAlphaMax", workFilter_.alpha_max);
+    workFilter_.vel_alpha  = number("filterVelAlpha", workFilter_.vel_alpha);
+    workFilter_.ref_area   = number("filterRefArea", workFilter_.ref_area);
+    workFilter_.reset_n    = integer("filterResetN", workFilter_.reset_n);
+    workFilter_.warmup_n   = integer("filterWarmupN", workFilter_.warmup_n);
+    workFilter_.max_rpe    = number("filterMaxRpe", workFilter_.max_rpe);
+    workFilter_.roi_margin = number("filterRoiMargin", workFilter_.roi_margin);
+    workFilter_.roi_full_frame_interval = integer("filterRoiFfInterval", workFilter_.roi_full_frame_interval);
+    workFilter_.gate_enabled = boolean("filterGateEnabled", workFilter_.gate_enabled);
+    workFilter_.gate_slack_m = number("filterGateSlackM", workFilter_.gate_slack_m);
+    workFilter_.gate_k       = number("filterGateK", workFilter_.gate_k);
+    workFilter_.reacquire_n  = integer("filterReacquireN", workFilter_.reacquire_n);
+    workFilter_.joint_pnp_enabled  = boolean("filterJointPnpEnabled", workFilter_.joint_pnp_enabled);
+    workFilter_.joint_solve_eps_px = number("filterJointEpsPx", workFilter_.joint_solve_eps_px);
+    workFilter_.r_jump_max_deg     = number("filterRJumpMaxDeg", workFilter_.r_jump_max_deg);
 
     // PID (视觉制导) — 缺省回落到 config/filter_config.txt 基线
-    workFilter_.pid.enabled = s.value("pidEnabled",  workFilter_.pid.enabled).toBool();
-    workFilter_.pid.standoff_m = s.value("pidStandoff", workFilter_.pid.standoff_m).toDouble();
-    workFilter_.pid.fade_deg_per_s = s.value("pidFadeDegPerS", workFilter_.pid.fade_deg_per_s).toDouble();
-    workFilter_.pid.vel_limit_mps = s.value("pidVelLimitMps", workFilter_.pid.vel_limit_mps).toDouble();
-    workFilter_.pid.min_tags = s.value("pidMinTags", workFilter_.pid.min_tags).toInt();
-    workFilter_.pid.roll.kp  = s.value("pidRollKp",  workFilter_.pid.roll.kp).toDouble();
-    workFilter_.pid.roll.ki  = s.value("pidRollKi",  workFilter_.pid.roll.ki).toDouble();
-    workFilter_.pid.roll.kd  = s.value("pidRollKd",  workFilter_.pid.roll.kd).toDouble();
-    workFilter_.pid.roll.out_limit = s.value("pidRollLim", workFilter_.pid.roll.out_limit).toDouble();
-    workFilter_.pid.pitch.kp = s.value("pidPitchKp", workFilter_.pid.pitch.kp).toDouble();
-    workFilter_.pid.pitch.ki = s.value("pidPitchKi", workFilter_.pid.pitch.ki).toDouble();
-    workFilter_.pid.pitch.kd = s.value("pidPitchKd", workFilter_.pid.pitch.kd).toDouble();
-    workFilter_.pid.pitch.out_limit = s.value("pidPitchLim", workFilter_.pid.pitch.out_limit).toDouble();
-    workFilter_.pid.yaw.kp   = s.value("pidYawKp",   workFilter_.pid.yaw.kp).toDouble();
-    workFilter_.pid.yaw.ki   = s.value("pidYawKi",   workFilter_.pid.yaw.ki).toDouble();
-    workFilter_.pid.yaw.kd   = s.value("pidYawKd",   workFilter_.pid.yaw.kd).toDouble();
-    workFilter_.pid.yaw.out_limit = s.value("pidYawLim", workFilter_.pid.yaw.out_limit).toDouble();
+    workFilter_.pid.enabled = boolean("pidEnabled", workFilter_.pid.enabled);
+    workFilter_.pid.standoff_m = number("pidStandoff", workFilter_.pid.standoff_m);
+    workFilter_.pid.fade_deg_per_s = number("pidFadeDegPerS", workFilter_.pid.fade_deg_per_s);
+    workFilter_.pid.vel_limit_mps = number("pidVelLimitMps", workFilter_.pid.vel_limit_mps);
+    workFilter_.pid.min_tags = integer("pidMinTags", workFilter_.pid.min_tags);
+    workFilter_.pid.roll.kp  = number("pidRollKp", workFilter_.pid.roll.kp);
+    workFilter_.pid.roll.ki  = number("pidRollKi", workFilter_.pid.roll.ki);
+    workFilter_.pid.roll.kd  = number("pidRollKd", workFilter_.pid.roll.kd);
+    workFilter_.pid.roll.out_limit = number("pidRollLim", workFilter_.pid.roll.out_limit);
+    workFilter_.pid.pitch.kp = number("pidPitchKp", workFilter_.pid.pitch.kp);
+    workFilter_.pid.pitch.ki = number("pidPitchKi", workFilter_.pid.pitch.ki);
+    workFilter_.pid.pitch.kd = number("pidPitchKd", workFilter_.pid.pitch.kd);
+    workFilter_.pid.pitch.out_limit = number("pidPitchLim", workFilter_.pid.pitch.out_limit);
+    workFilter_.pid.yaw.kp   = number("pidYawKp", workFilter_.pid.yaw.kp);
+    workFilter_.pid.yaw.ki   = number("pidYawKi", workFilter_.pid.yaw.ki);
+    workFilter_.pid.yaw.kd   = number("pidYawKd", workFilter_.pid.yaw.kd);
+    workFilter_.pid.yaw.out_limit = number("pidYawLim", workFilter_.pid.yaw.out_limit);
 
-    // 旧版本曾把 PC 外环限幅保存为 30°。首次阶段只允许小角度修正；加载持久设置时
-    // 同样执行 UI 的工作包线，防止旧注册表值绕过新界面直接用于飞行。
-    workFilter_.pid.roll.out_limit = std::clamp(workFilter_.pid.roll.out_limit, 0.5, 10.0);
-    workFilter_.pid.pitch.out_limit = std::clamp(workFilter_.pid.pitch.out_limit, 0.5, 10.0);
+    // 恢复参数时与界面范围一致；30° 对应当前飞控的姿态指令硬限幅。
+    workFilter_.pid.roll.out_limit = std::clamp(workFilter_.pid.roll.out_limit, 0.5, 30.0);
+    workFilter_.pid.pitch.out_limit = std::clamp(workFilter_.pid.pitch.out_limit, 0.5, 30.0);
     const double sharedTiltLimit = std::min(workFilter_.pid.roll.out_limit,
                                             workFilter_.pid.pitch.out_limit);
     workFilter_.pid.roll.out_limit = sharedTiltLimit;

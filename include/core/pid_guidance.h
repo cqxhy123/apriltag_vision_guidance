@@ -45,6 +45,7 @@ public:
         double yaw_rate_dps = 0.0;
     };
 
+    // 相同设置保留积分；实际改动清积分，保留新限幅内的上次输出。新会话调用 reset。
     void configure(const PidConfig& c);
     Output update(const Input& in);
     void reset();

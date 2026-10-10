@@ -43,6 +43,15 @@ target_link_libraries(agv_core_tests PRIVATE agv_core)
 
 add_test(NAME agv_core_tests COMMAND agv_core_tests)
 
+if(WIN32)
+    add_executable(agv_serial_tests test_serial_transport.cpp)
+    set_target_properties(agv_serial_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_compile_definitions(agv_serial_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(agv_serial_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_link_libraries(agv_serial_tests PRIVATE agv_core)
+    add_test(NAME agv_serial_tests COMMAND agv_serial_tests)
+endif()
+
 # The test exe loads OpenCV dynamically; make sure opencv_world*.dll is on
 # PATH for the ctest run regardless of how ctest was launched.
 if(WIN32)
@@ -50,6 +59,8 @@ if(WIN32)
     if(_ocv_bin)
         file(TO_NATIVE_PATH "${_ocv_bin}" _ocv_bin_native)
         set_tests_properties(agv_core_tests PROPERTIES
+            ENVIRONMENT "PATH=${_ocv_bin_native}")
+        set_tests_properties(agv_serial_tests PROPERTIES
             ENVIRONMENT "PATH=${_ocv_bin_native}")
     endif()
 endif()

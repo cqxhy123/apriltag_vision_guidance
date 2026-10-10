@@ -6,8 +6,8 @@
 
 | 库 | 用途 |
 |---|---|
-| OpenCV ≥ 4.x | 图像处理、相机标定、矩阵运算 |
-| AprilTag3 | AprilTag 检测（C 库） |
+| OpenCV ≥ 4.5 | 图像处理、相机标定、矩阵运算 |
+| AprilTag3 ≥ 3.4 | AprilTag 检测（C 库） |
 
 ## 模块速览
 
@@ -17,6 +17,7 @@
 | `fusion.cpp` / `fusion_pipeline.cpp` | 多标签加权融合（EWMA + 重投影误差过滤 + ROI） |
 | `capture_thread.cpp` | 线程化 `cv::VideoCapture` 封装 |
 | `transmit_thread.cpp` | 异步串口发送 |
+| `pid_guidance.cpp` | 位置与速度生成目标姿态角、偏航目标角速度 |
 | `serial_link.cpp` | Win32 串口封装 |
 | `quaternion.cpp` | 四元数 ↔ 欧拉角 ↔ 旋转矩阵 |
 | `calibration.cpp` | 标定读写（含采样分辨率元数据）+ 内参 K 分辨率缩放 |
@@ -56,8 +57,8 @@
 cmake -S core -B core/build \
     -DAPRILTAG3_ROOT=<apriltag3-install-prefix> \
     -DOpenCV_DIR=<opencv-config-dir>
-cmake --build core/build
-cmake --install core/build --prefix <install>   # 仅独立构建时安装
+cmake --build core/build --config Release
+cmake --install core/build --config Release --prefix <install>   # 仅独立构建时安装
 ```
 
 ## 使用示例
@@ -87,16 +88,23 @@ apriltag_detector_t* td = apriltag_detector_create();
 apriltag_detector_add_family(td, tf);
 
 // 5. 逐帧检测 → 位姿估计
-cv::Mat frame = ...;  // 从相机/视频获取
-image_u8_t im = { frame.cols, frame.rows, (int)frame.step, frame.data };
+// 此处 frame 是已采集的非空 BGR 图像，dt_s 为真实帧间隔（秒）。
+cv::Mat gray;
+cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+image_u8_t im = { gray.cols, gray.rows, (int)gray.step, gray.data };
 zarray_t* dets = apriltag_detector_detect(td, &im);
 std::vector<TagPose> poses =
     estimate_and_annotate_tags(dets, gray, frame, cfgs, K, D, /*maxRpe=*/3.0);
 
 // 6. 多标签融合 + EWMA 时序滤波
-FusedPose pose = pipeline.process(poses);
+FusedPose pose = pipeline.process(poses, dt_s);
+apriltag_detections_destroy(dets);
+
+// 退出处理循环时释放检测器与标签族。
+apriltag_detector_destroy(td);
+tag36h11_destroy(tf);
 ```
 
 ## 测试
 
-核心算法的 CTest 用例位于 `../tests/`（协议、配置解析、融合/滤波），由顶层工程配置，见顶层 README 的「测试」一节。
+核心 CTest 用例位于 `../tests/`，覆盖协议、配置解析、融合/滤波、制导及串口发送。由顶层工程配置，命令见[源码构建与打包](../docs/build_and_distribution.md)。

@@ -21,6 +21,7 @@ CalibrationDialog::CalibrationDialog(const QString& deviceKey, QWidget* parent)
 
     buttonBox_ = new QDialogButtonBox(this);
     root->addWidget(buttonBox_);
+    connect(buttonBox_, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     // 包装层只负责底栏按钮；标定结果由向导自己写盘 + 回写登记表。
     connect(wiz_, &CalibrationWizardWidget::calibrationSaved,
@@ -46,9 +47,7 @@ void CalibrationDialog::setupButtonsInitial()
 {
     if (!buttonBox_) return;
     buttonBox_->clear();
-    auto* cancelBtn = buttonBox_->addButton("取消", QDialogButtonBox::RejectRole);
-    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    connect(buttonBox_, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    buttonBox_->addButton("取消", QDialogButtonBox::RejectRole);
 }
 
 void CalibrationDialog::setupButtonsCalibrated()
@@ -60,7 +59,6 @@ void CalibrationDialog::setupButtonsCalibrated()
     connect(useBtn, &QPushButton::clicked, this, &QDialog::accept);
     auto* againBtn = buttonBox_->addButton("再标一次", QDialogButtonBox::ActionRole);
     connect(againBtn, &QPushButton::clicked, this, [this]() {
-        setupButtonsInitial();
         wiz_->resetCollection();
     });
 }

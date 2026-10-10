@@ -131,6 +131,30 @@ TEST(read_filter_config_missing_file_returns_false)
     CHECK(!read_filter_config("_agv_test_no_filter.txt", fc));
 }
 
+TEST(read_filter_config_rejects_invalid_numeric_values)
+{
+    const auto path = writeTempFile("invalid_filter.txt",
+        "alpha_min = nan\nalpha_max = inf\nvel_alpha = 0.6junk\n"
+        "ref_area = 0\nreset_n = 1e30\nwarmup_n = 2.5\n"
+        "roi_full_frame_interval = -1\nreacquire_n = 0\npid_min_tags = -inf\n"
+        "pid_roll_kp = nan\npid_pitch_kd = -2.5\n");
+    FilterConfig fc;
+    const FilterConfig defaults;
+    CHECK(read_filter_config(path, fc));
+    CHECK_NEAR(fc.alpha_min, defaults.alpha_min, 1e-9);
+    CHECK_NEAR(fc.alpha_max, defaults.alpha_max, 1e-9);
+    CHECK_NEAR(fc.vel_alpha, defaults.vel_alpha, 1e-9);
+    CHECK_NEAR(fc.ref_area, defaults.ref_area, 1e-9);
+    CHECK(fc.reset_n == defaults.reset_n);
+    CHECK(fc.warmup_n == defaults.warmup_n);
+    CHECK(fc.roi_full_frame_interval == defaults.roi_full_frame_interval);
+    CHECK(fc.reacquire_n == defaults.reacquire_n);
+    CHECK(fc.pid.min_tags == defaults.pid.min_tags);
+    CHECK_NEAR(fc.pid.roll.kp, defaults.pid.roll.kp, 1e-9);
+    CHECK_NEAR(fc.pid.pitch.kd, -2.5, 1e-9);
+    removeTempFile(path);
+}
+
 TEST(read_filter_config_pid_keys)
 {
     std::string path = writeTempFile("filter_pid.txt",

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apriltag_vision_guidance VERSION 1.0.1 LANGUAGES CXX)
+project(apriltag_vision_guidance VERSION 1.0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,6 +63,7 @@ set(GUI_HEADERS
     include/gui/serial_panel.h
     include/gui/help_guide.h
     include/gui/theme.h
+    include/gui/tooltip_text.h
     include/gui/qt_meta_types.h
     include/gui/platform_utils.h
     include/gui/monitor_page.h

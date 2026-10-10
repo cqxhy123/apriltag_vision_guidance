@@ -34,6 +34,8 @@ public:
 
     /// Queue latest target attitude for transmission (called from detection thread).
     void sendTarget(const AttitudeTarget& target);
+    /// 撤销尚未开始写入的旧目标；返回后不会再写这些旧目标。
+    void discardTarget();
 
     /// 指令帧版本（三者互斥，优先级 **v3 > v2 > v1**），开始检测时推入、运行中不变：
     ///   v3(0x05) 持久会话 session_id + seq/timestamp/ttl（`guidance_v3_enabled`，默认开）
@@ -48,9 +50,9 @@ public:
     /// timestamp 去重。外推/丢失帧由调用方置 valid=false 后照样下发。
     void sendPose(const PoseFeedback& pose);
 
-    /// **实测下行帧率**（帧/秒）：每秒真正写到串口线上的协议帧数（0x02 与 0x03
+    /// **本机写入帧率**（帧/秒）：每秒成功写入串口驱动的协议帧数（指令帧与 0x03
     /// 各算一帧），不是轮询节拍、也不是 write 次数。两帧都开时约为视觉帧率的 2 倍。
-    /// 每秒结算一次，一阶平滑抑制抖动；未连接时为 0。
+    /// 每秒结算一次，一阶平滑抑制抖动，空窗口归零；不代表飞控已收到。
     double measuredFrameHz() const { return frame_hz_.load(); }
 
     /// 取走最近一次指令帧写入结果；未有新结果时返回 false，避免同一结果
@@ -65,8 +67,8 @@ public:
     }
 
     /// Take newly transmitted frame bytes (hex) and raw bytes
-    /// received since the previous call. Thread-safe; typically polled once
-    /// per detection frame from the GUI worker thread.
+    /// received since the previous call. Thread-safe; GUI worker polls every
+    /// 100ms independently of camera frames.
     /// @return true if at least one side has new content.
     bool takeTraffic(std::string& txHex, std::string& rxText);
 
@@ -75,7 +77,7 @@ public:
 private:
     void loop();
     bool tryWriteFrame(const uint8_t* data, int len, int64_t generated_ms,
-                       int target_len, bool& target_written);
+                       int target_len, uint64_t generation, bool& target_written);
     int  readIncoming();   // receive + accumulate raw bytes；返回本次读到的字节数
     void setConnectedPort(const char* p);   // 端口名缓存（open/重连时更新）
 
@@ -87,7 +89,8 @@ private:
     bool                 has_data_ = false;
     PoseFeedback         pose_;        // 独立的第二路载荷（定点量测）
     bool                 has_pose_ = false;
-    std::atomic<bool>    running_{true};
+    std::atomic<bool>    running_{false};
+    uint64_t target_generation_ = 0; // mtx_ 保护；撤销操作还先获取 io_mtx_
     std::atomic<bool>    use_v2_{true};   // 指令帧版本（见 setUseV2）
     std::atomic<bool>    use_v3_{true};   // 默认使用明确会话的 v3
     std::atomic<uint32_t> last_write_pack_{kNoWrite};   // seq<<1|ok，见 takeLastWriteResult()

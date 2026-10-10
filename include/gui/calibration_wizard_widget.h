@@ -119,5 +119,6 @@ private:
     cv::Mat K_, D_;
     double rms_ = 0.0;
     bool calibrated_ = false;
+    bool computing_ = false;
     QString savedPath_;
 };

@@ -18,7 +18,7 @@ struct SerialLink {
     bool open(const char* port, int baud = 9600);
     bool isOpen() const { return h != INVALID_HANDLE_VALUE; }
     int  receive(char* buf, int max_len);
-    bool write(const uint8_t* data, int len);  // true = all bytes written
+    bool write(const uint8_t* data, int len, int timeout_ms = 200); // 整次写入预算；true=全部写入
     void close();
     ~SerialLink() { close(); }
 
@@ -27,15 +27,15 @@ struct SerialLink {
     int         last_baud = 9600;
     // 连续读失败计数（判"设备拔了"用，见 receive()）
     int         read_fail_count_ = 0;
-    // Machine-readable reason of the last failed open(); empty on success.
+    // 最近打开/读/写失败的原因；成功打开或写入时清除。
     // Codes: no_com / all_ports_unavailable / not_found / access_denied /
-    //        in_use / open_failed / config_failed / device_lost
+    //        in_use / open_failed / config_failed / device_lost / write_failed
     std::string last_error;
 #else
     bool open(const char*) { return false; }
     bool isOpen() const { return false; }
     int  receive(char*, int) { return 0; }
-    bool write(const uint8_t*, int) { return false; }
+    bool write(const uint8_t*, int, int = 200) { return false; }
     void close() {}
     std::string last_port;
     int         last_baud = 9600;

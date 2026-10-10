@@ -23,6 +23,15 @@ void FixedRateTransmitter::sendPose(const PoseFeedback& pose)
     has_pose_ = true;
 }
 
+void FixedRateTransmitter::discardTarget()
+{
+    // 与真正写入串行，既撤销队列，也使已取走但尚在等待 I/O 锁的快照失效。
+    lock_guard<mutex> io(io_mtx_);
+    lock_guard<mutex> lk(mtx_);
+    ++target_generation_;
+    has_data_ = false;
+}
+
 void FixedRateTransmitter::loop()
 {
     hzWindowStart_ = steady_clock::now();
@@ -30,14 +39,17 @@ void FixedRateTransmitter::loop()
 
     while (running_.load(memory_order_acquire)) {
         this_thread::sleep_for(milliseconds(tx_ms_));
+        if (!running_.load(memory_order_acquire)) break;
 
         AttitudeTarget t;  bool freshT;
         PoseFeedback   p;  bool freshP;
         int64_t generated_ms;
+        uint64_t generation;
         {
             lock_guard<mutex> lk(mtx_);
             t = latest_;  freshT = has_data_;  has_data_ = false;
             generated_ms = t_latched_ms_;
+            generation = target_generation_;
             p = pose_;    freshP = has_pose_;  has_pose_ = false;
         }
 
@@ -68,7 +80,7 @@ void FixedRateTransmitter::loop()
         if (freshP) { pack_pose_frame(buf + n, p);   n += POSE_FEEDBACK_FRAME_LEN; }
         if (n > 0) {
             bool target_written = false;
-            const bool ok = tryWriteFrame(buf, n, generated_ms, target_len, target_written);
+            const bool ok = tryWriteFrame(buf, n, generated_ms, target_len, generation, target_written);
             if (ok) framesInWindow_ += (target_written ? 1 : 0) + (freshP ? 1 : 0);
             // 记录本次**指令帧**写的 seq 与结果（供日志按 seq 关联"是否真写成功"）。
             // 本 tick 没有指令帧（只发了 0x03）→ 不覆盖上次的指令写结果。
@@ -82,7 +94,7 @@ void FixedRateTransmitter::loop()
         if (elapsed >= 1.0) {
             const double hz = framesInWindow_ / elapsed;
             const double prev = frame_hz_.load();
-            frame_hz_.store(prev > 0.0 ? prev * 0.6 + hz * 0.4 : hz);
+            frame_hz_.store(hz == 0.0 ? 0.0 : (prev > 0.0 ? prev * 0.6 + hz * 0.4 : hz));
             framesInWindow_ = 0.0;
             hzWindowStart_ = now;
         }
@@ -128,6 +140,8 @@ void FixedRateTransmitter::setConnectedPort(const char* p)
 
 void FixedRateTransmitter::start()
 {
+    if (thr_.joinable()) return;
+    running_.store(true, memory_order_release);
     thr_ = thread(&FixedRateTransmitter::loop, this);
 }
 
@@ -135,6 +149,10 @@ void FixedRateTransmitter::stop()
 {
     running_.store(false, memory_order_release);
     if (thr_.joinable()) thr_.join();
+    lock_guard<mutex> lk(mtx_);
+    has_data_ = false;
+    has_pose_ = false;
+    frame_hz_.store(0.0);
 }
 
 bool FixedRateTransmitter::open(const char* port, int baud)
@@ -185,21 +203,28 @@ bool FixedRateTransmitter::isConnected() const
 
 bool FixedRateTransmitter::tryWriteFrame(const uint8_t* data, int len,
                                         int64_t generated_ms, int target_len,
-                                        bool& target_written)
+                                        uint64_t generation, bool& target_written)
 {
     lock_guard<mutex> lk(io_mtx_);
     target_written = false;
+    if (!running_.load(memory_order_acquire)) return false;
     bool stale_target = false;
+    int write_budget_ms = 200;
     uint8_t wire[GUIDANCE_V3_FRAME_LEN + POSE_FEEDBACK_FRAME_LEN];
     if (len <= 0 || len > static_cast<int>(sizeof(wire))) return false;
     std::memcpy(wire, data, len);
     if (target_len > 0) {
+        bool cancelled;
+        {
+            lock_guard<mutex> lk(mtx_);
+            cancelled = generation != target_generation_;
+        }
         const int64_t now_ms = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
         const uint16_t ttl = remaining_command_ttl(generated_ms, now_ms);
-        if (ttl == 0) {
+        if (ttl == 0 || cancelled) {
             // 超龄：丢指令帧，但同 tick 的 0x03 仍发。周期性告警（每 128 条）便于发现
             // "发送线程被长期阻塞"这类病态。
-            if ((++skipped_stale_ % 128u) == 1u)
+            if (!cancelled && (++skipped_stale_ % 128u) == 1u)
                 cerr << "[TX] 指令帧超龄未发（生成→发送已超 " << GUIDANCE_TTL_MS
                      << " ms），累计 " << skipped_stale_ << " 条" << endl;
             stale_target = true;
@@ -207,6 +232,7 @@ bool FixedRateTransmitter::tryWriteFrame(const uint8_t* data, int len,
             if (len <= 0) return false;
             std::memmove(wire, wire + target_len, len); // 0x03 独立，仍可发送
         } else if (wire[2] == GUIDANCE_V2_MSG_ID || wire[2] == GUIDANCE_V3_MSG_ID) {
+            write_budget_ms = ttl;
             // 把**剩余 TTL**（按生成时刻算，已扣掉排队与 I/O 等待）写进帧并重算 CRC，
             // 使飞控的超时窗口与"生成后多久"对齐，而非"接收后多久"。
             const int ttl_offset = wire[2] == GUIDANCE_V3_MSG_ID ? 18 : 10;
@@ -219,7 +245,7 @@ bool FixedRateTransmitter::tryWriteFrame(const uint8_t* data, int len,
         serial_ok_ = false;
         return false;
     }
-    if (sl_.write(data, len)) {
+    if (sl_.write(data, len, write_budget_ms)) {
         target_written = target_len > 0 && !stale_target;
         write_fail_count_ = 0;
         serial_ok_ = true;
@@ -237,7 +263,8 @@ bool FixedRateTransmitter::tryWriteFrame(const uint8_t* data, int len,
         return true;
     }
     write_fail_count_++;
-    if (write_fail_count_ >= kMaxWriteFails && !sl_.last_port.empty()) {
+    if (running_.load(memory_order_acquire) &&
+        write_fail_count_ >= kMaxWriteFails && !sl_.last_port.empty()) {
         cerr << "[SERIAL] Write failed " << write_fail_count_
              << " times, reconnecting..." << endl;
         sl_.close();

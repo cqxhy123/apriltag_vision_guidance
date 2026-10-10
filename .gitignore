@@ -65,3 +65,6 @@ videos/
 # 保留目录占位(.gitkeep) 使 post-build 拷贝与团队新克隆不因缺目录报错。
 calibration/*
 !calibration/.gitkeep
+
+# 本机历史备份，不参与构建和分发
+backup/

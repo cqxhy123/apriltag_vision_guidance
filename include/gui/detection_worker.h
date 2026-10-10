@@ -154,6 +154,7 @@ private:
 
 private slots:
     void onSerialRetryTimeout();
+    void pollSerial();
 
 private:
     // ── Detection state ──
@@ -196,6 +197,7 @@ private:
     int serialBaud_ = 115200;
     bool enableSerial_ = false;
     QTimer* serialRetryTimer_ = nullptr;   // auto-retry on failed open / dropped link
+    QTimer* serialPollTimer_ = nullptr;    // 状态/RX 刷新不依赖摄像头出帧
     int serialRetryAttempt_ = 0;
     bool serialWasConnected_ = false;
 
@@ -223,6 +225,7 @@ private:
 
     // ── Thread safety ──
     std::atomic<bool> running_{false};
+    bool stoppedNotified_ = true; // 每会话只发布一次停止确认。
     // 上一帧是否仍未被显示侧消费（跨线程背压）
     std::atomic<bool> frameInFlight_{false};
     std::atomic<bool> uiUpdateInFlight_{false};

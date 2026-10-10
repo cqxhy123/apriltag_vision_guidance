@@ -1,4 +1,5 @@
 #include "pid_guidance.h"
+#include <algorithm>
 
 namespace {
 
@@ -13,9 +14,23 @@ double approachZero(double v, double step)
 
 void PidGuidance::configure(const PidConfig& c)
 {
+    const auto sameTuning = [](const PidTuning& a, const PidTuning& b) {
+        return a.kp == b.kp && a.ki == b.ki && a.kd == b.kd
+            && a.out_limit == b.out_limit;
+    };
+    // 重复应用或只修改速度平滑时，不能把已有积分当成一次重新整定清空。
+    if (cfg_.enabled == c.enabled && cfg_.standoff_m == c.standoff_m
+        && cfg_.fade_deg_per_s == c.fade_deg_per_s
+        && cfg_.vel_limit_mps == c.vel_limit_mps && cfg_.min_tags == c.min_tags
+        && sameTuning(cfg_.roll, c.roll) && sameTuning(cfg_.pitch, c.pitch)
+        && sameTuning(cfg_.yaw, c.yaw)) return;
     cfg_ = c;
+    // 用户降低限幅时，旧输出必须立刻符合新范围；丢失回中也不能越界。
+    outRoll_ = std::clamp(outRoll_, -std::fabs(c.roll.out_limit), std::fabs(c.roll.out_limit));
+    outPitch_ = std::clamp(outPitch_, -std::fabs(c.pitch.out_limit), std::fabs(c.pitch.out_limit));
+    outYaw_ = std::clamp(outYaw_, -std::fabs(c.yaw.out_limit), std::fabs(c.yaw.out_limit));
     // 只清积分，**保留** outRoll_/outPitch_/outYaw_：配置是运行中热更的，
-    // 清掉指令量会让目标姿态角/偏航角速度瞬间跳变，而飞控姿态外环的 D 项作用在误差
+    // 保留新限幅内的指令量，清掉它会让目标姿态角/偏航角速度瞬间跳变，而飞控姿态外环的 D 项作用在误差
     // 差分上，会把这一跳变成一次角速度冲击。
     intRoll_ = intPitch_ = intYaw_ = 0.0;
 }

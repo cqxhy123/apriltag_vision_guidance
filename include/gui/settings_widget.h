@@ -18,8 +18,8 @@
 //   Factory defaults  — config-file values, never modified
 //   Working copy      — last "Apply"-ed values, used by the detection engine
 //   UI controls        — shown here; Apply → Working; Restore → UI(defaults)
-// 参数页单一「应用」按钮：空闲全量生效；运行中滤波/检测编辑框只读，仅 PID 组
-// 可改并可热更（MainWindow 收到 applied() 后推送 worker::updateFilterConfig）。
+// 参数页单一「应用」按钮：空闲全量生效；运行中 PID 与速度平滑可改并热更，
+// 其它滤波/检测/串口编辑框只读。MainWindow 收到 applied() 后保存并推送 worker。
 // 未点「应用」的改动在点「开始」时会被 MainWindow 回刷丢弃（显示与使用都回到
 // 上次应用值）。恢复默认只把输入框置为出厂值，仍须点「应用」生效。
 
@@ -104,8 +104,8 @@ private:
     QDoubleSpinBox *pidStandoff_ = nullptr, *pidFade_ = nullptr, *pidVelLimit_ = nullptr;
     QSpinBox       *pidMinTags_ = nullptr;   // 制导闸门：内点标签数下限
     QDoubleSpinBox *rollKp_=nullptr,*rollKi_=nullptr,*rollKd_=nullptr,*rollLim_=nullptr;
-    QDoubleSpinBox *pitchKp_=nullptr,*pitchKi_=nullptr,*pitchKd_=nullptr,*pitchLim_=nullptr;
-    QDoubleSpinBox *yawKp_=nullptr,*yawKi_=nullptr,*yawKd_=nullptr,*yawLim_=nullptr;
+    QDoubleSpinBox *pitchKp_=nullptr,*pitchKi_=nullptr,*pitchKd_=nullptr;
+    QDoubleSpinBox *yawKp_=nullptr,*yawLim_=nullptr;
 
     // 高级区默认折叠：控制整定与视觉算法维护不占用日常操作界面。
     QToolButton *controlAdvancedBtn_ = nullptr, *visionAdvancedBtn_ = nullptr;

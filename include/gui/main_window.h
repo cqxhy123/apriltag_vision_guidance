@@ -62,7 +62,7 @@ private:
     void setupWorker();
     bool startDetection(const DetectionConfig& config);
     void loadConfigFiles();
-    void saveSettings();
+    bool saveSettings();
     void loadSettings();
     void applyTheme();
     void updateSysBarLive(bool active);
@@ -72,6 +72,7 @@ private:
     void setDebugView(int index);          // 0=参数 1=串口
     void applySettingsValues();            // embedded settings -> members (+hot update)
     void refreshSettingsWidget();          // members -> embedded settings UI
+    void updateDetectionControls();
     void renderSerialState(const DetectionStatus& status);   // sysbar serial tri-state
     QString serialPortHint();   // 「未启用」时附带提示检测到的串口（2s 缓存）
     void forwardSerialPanels(const DetectionStatus& status); // follow-mode panels
@@ -102,7 +103,6 @@ private:
     QLabel* sysLatencyValue_ = nullptr;
     QLabel* sysLatencySeparator_ = nullptr;
     QString camInfoFull_ = "--";
-    QString latTipBase_;                 // LAT 的静态说明（动态追加分项明细用）
     QLabel* sysSerialLabel_ = nullptr;   // lives in the system bar, not the status bar
     QString detectedPortsText_;          // 「未启用」提示的串口扫描结果（2s 缓存）
     qint64  portScanMs_ = 0;
@@ -138,6 +138,12 @@ private:
     QAction* csvToggleAction_    = nullptr;
 
     DetectionStatus::State lastState_ = DetectionStatus::Idle;
+    bool detectionBusy_ = false; // 从提交开始到停止确认，包含等待首帧的阶段。
+    bool stopPending_ = false;
+    bool sourceDialogOpen_ = false;
+    QAction* openCameraAction_ = nullptr;
+    QAction* openVideoAction_ = nullptr;
+    QAction* stopAction_ = nullptr;
 
     // ── GUI 线程每帧耗时（诊断读数）──
     // 视频帧、数据与状态槽累计自身耗时，onStatusChanged 结算成滑动平均。

@@ -1,4 +1,5 @@
 #include "serial_panel.h"
+#include "tooltip_text.h"
 #include "theme.h"
 
 #include <QPushButton>
@@ -58,10 +59,10 @@ SerialPanel::SerialPanel(QWidget* parent)
     auto rx = makeView("RX (hex / ASCII)", mono);
     txView_ = tx.second;
     rxView_ = rx.second;
-    tx.first->setToolTip("发送给飞控的帧（制导默认 V3 29B；兼容 V2 21B / V1 13B；位姿量测 30B，hex）。"
-                         "roll/pitch 是目标姿态角，V2/V3 yaw 是目标角速率；V1 yaw 固定为 0。");
-    rx.first->setToolTip("从飞控接收的原始字节，以十六进制和可打印 ASCII 同时显示。协议里没有 PC 需要的上行消息，故只透传显示、不做解析"
-                         "（若走 nRF24 单向链路，这里不会有任何内容）。");
+    tx.first->setToolTip(ui_tooltips::text("tx_log"));
+    rx.first->setToolTip(ui_tooltips::text("rx_log"));
+    txView_->setToolTip(tx.first->toolTip());
+    rxView_->setToolTip(rx.first->toolTip());
 
     auto* logs = new QHBoxLayout;
     logs->setSpacing(8);

@@ -6,8 +6,9 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QScrollArea>
-#include <QHash>
+#include "tooltip_text.h"
 #include <QPushButton>
+#include <cmath>
 
 #include "serial_link.h"   // list_serial_ports()
 
@@ -20,7 +21,7 @@ static QDoubleSpinBox* makeDouble(QWidget* parent, double val,
     sb->setRange(lo, hi);
     sb->setSingleStep(step);
     sb->setDecimals(dec);
-    sb->setValue(val);
+    sb->setValue(std::isfinite(val) ? val : lo);
     sb->setMinimumWidth(100);
     return sb;
 }
@@ -33,51 +34,6 @@ static QSpinBox* makeInt(QWidget* parent, int val, int lo, int hi, int step = 1)
     sb->setValue(val);
     sb->setMinimumWidth(90);
     return sb;
-}
-
-// 参数含义 tooltip（与 config/filter_config.txt 注释保持一致）
-static const char* paramTip(const QString& key)
-{
-    static const QHash<QString, const char*> tips = {
-        {"alpha_min",   "EWMA 平滑系数下限 (0~1)。置信度低时偏向此值——更平滑、抗抖动。"},
-        {"alpha_max",   "EWMA 平滑系数上限 (0~1)。置信度高时接近此值——响应更快。"},
-        {"vel_alpha",   "速度平滑系数 (0~1)。速度是原始位置的差分、噪声大；调大跟得快但 D 项会被噪声驱动，调小平滑但滞后。同时影响丢失外推的位移增量。"},
-        {"gate_enabled", "跨帧位置创新门开关。开启后，本帧位姿与「按上一速度外推的预测位置」偏差过大者被拒，在滤波/速度更新之前剔除——防误检/串标签污染位置、速度与 PID。真实快速运动由自适应阈值放行。"},
-        {"gate_slack_m", "创新门基础余量(m)：阈值 = gate_slack_m + gate_k·|速度|·Δt。太小会误拒真实快速运动，太大会漏放异常跳变。"},
-        {"gate_k",       "创新门速度自适应系数：|速度|越大阈值越宽，保证高速时不误拒。典型 2~4。"},
-        {"reacquire_n",  "长丢失（连续丢失 ≥ reset_n 帧）后的重捕准入：需连续这么多帧通过创新门才恢复制导；未满期间按丢失回中，避免刚重捕就吃一帧不可靠位姿。"},
-        {"joint_pnp_enabled", "联合角点 PnP：多标签时把所有标签的角点联合解平台位姿（平面 IPPE，处理双解歧义）并按各标签残差剔离群；单标签 / 关闭 / 失败时回退逐标签面积加权。"},
-        {"joint_solve_eps_px", "两候选解重投影误差差 ≤ 此值(px) 视为平面歧义确实存在，改用「与上帧 R 最接近」破平。典型 0.3~1.0。"},
-        {"r_jump_max_deg", "逐候选检查：选定解的 R 与上帧 R 夹角超此值(°) → 几何可比候选里另选夹角合格者；两候选都超则本帧**质量拒绝**（不回退、按丢失处理）。20Hz 下真实转动每帧很小，35° 留足余量。"},
-        {"ref_area",    "置信度归一化参考面积(px)。置信度 = min(1, 标签总面积/ref_area)。越大越保守。"},
-        {"reset_n",     "连续丢失多少帧后触发滤波器暖启动复位。"},
-        {"warmup_n",    "重新捕获后 alpha 渐升(恢复到正常平滑)所需帧数。"},
-        {"max_rpe",     "重投影误差阈值(px)。误差超过此值的标签被拒绝参与融合。"},
-        {"roi_margin",  "ROI 边距(标签包围盒倍数, 0~1)。越大越安全但检测越慢；代码内强制 ≥50px。"},
-        {"roi_ff_interval", "每 N 帧强制全图检测一次，防止 ROI 漂移导致平台丢失。"},
-        {"quad_decimate",   "AprilTag 降采样倍数。2 = 半分辨率；越大越快，但远距离精度下降。"},
-        {"nthreads",        "AprilTag 检测并行线程数。"},
-        {"refine_edges",    "是否细化标签边缘解算精度（OFF 更快）。"},
-        {"pid_enabled",  "总开关：勾选后，视觉首次可靠锁定时开始下行 roll/pitch 目标角和 yaw 目标角速率。油门始终不在协议中。"},
-        {"pid_standoff", "期望悬停距离 D(m)：pitch 通道误差 = px − D，维持相机离竖直板 D 米。"},
-        {"pid_min_tags", "制导闸门：参与融合的内点标签数下限（外推帧豁免）。低于此值按视觉丢失处理、目标角走回中斜坡，不跟随那一个标签 —— 防单标签误检变成指令。取 3 与融合里 MAD 离群拒的启动门槛一致；取 1 等价于关闭本闸门。"},
-        {"pid_fade",     "视觉丢失时目标角回中速率(°/s)。注意是滑行不是刹停：姿态归零 = 横向力归零，飞机会保持最后的相对速度漂移，需靠遥控接手。"},
-        {"pid_vel_limit","送入 D 项的速度幅值上限(m/s)，防离群尖峰。速度是板系位置差分（纯平动）、噪声大，先看飞行页 vx/vy 再定。"},
-        {"pid_roll_kp",  "横滚通道 Kp(deg/m)：由 平台右向偏移 py → 目标横滚。方向反则取负 —— 必须 Kp 与 Kd 同时翻，D 是相加项不是乘 Kp。"},
-        {"pid_roll_ki",  "横滚通道 Ki(deg/(m·s))，消除稳态横向偏差。外推帧不积分。"},
-        {"pid_roll_kd",  "横滚通道 Kd(deg/(m/s))：吃实测右向相对速度 vy，为双积分器提供阻尼。速度噪声大，从小值起调。"},
-        {"pid_roll_lim", "横滚通道输出目标角限幅(°)。"},
-        {"pid_pitch_kp", "俯仰通道 Kp(deg/m)：由 距离误差 px−D → 目标俯仰。方向反则取负 —— 必须 Kp 与 Kd 同时翻。"},
-        {"pid_pitch_ki", "俯仰通道 Ki(deg/(m·s))，消除稳态距离偏差。外推帧不积分。"},
-        {"pid_pitch_kd", "俯仰通道 Kd(deg/(m/s))：吃实测前向相对速度 vx。注意相机 Z 轴(深度)是最差的观测轴，vx 噪声最大。"},
-        {"pid_pitch_lim","俯仰通道输出目标角限幅(°)。"},
-        {"pid_yaw_kp",   "偏航通道 Kp((°/s)/°)：由航向误差生成目标偏航角速率，飞控再积分为连续目标航向。默认 0=停用；方向反则取负。"},
-        {"pid_yaw_ki",   "偏航通道 Ki((°/s)/(°·s))。现场首阶段建议保持 0，避免航向积分叠加。"},
-        {"pid_yaw_kd",   "偏航通道 Kd — 无效：融合只出平动速度，没有姿态角速率估计，该项恒按 0 处理。"},
-        {"pid_yaw_lim",  "偏航通道输出目标角速率限幅(°/s)，不得超过飞控侧 45°/s。"},
-    };
-    auto it = tips.constFind(key);
-    return it != tips.cend() ? it.value() : "";
 }
 
 // ─── Construction ────────────────────────────────────────────────────────
@@ -96,6 +52,11 @@ SettingsWidget::SettingsWidget(const FilterConfig& factoryFilter,
       workEdges_(factoryEdges)
 {
     buildUi();
+    setValues(factoryFilter_, factoryDecimate_, factoryThreads_, factoryEdges_);
+    factoryFilter_ = workFilter_;
+    factoryDecimate_ = workDecimate_;
+    factoryThreads_ = workThreads_;
+    factoryEdges_ = workEdges_;
 }
 
 // ─── UI construction ─────────────────────────────────────────────────────
@@ -173,7 +134,7 @@ void SettingsWidget::buildUi()
             if (!c.first.isEmpty()) {
                 auto* lbl = new QLabel(c.first, cell);
                 h->addWidget(lbl);
-                const QString tip = QString::fromUtf8(paramTip(c.first));
+                const QString tip = c.second->toolTip();
                 if (!tip.isEmpty()) {
                     lbl->setToolTip(tip);
                     c.second->setToolTip(tip);
@@ -190,7 +151,7 @@ void SettingsWidget::buildUi()
     alphaMin_  = makeDouble(formWidget, workFilter_.alpha_min,  0.0, 1.0, 0.01, 3);
     alphaMax_  = makeDouble(formWidget, workFilter_.alpha_max,  0.0, 1.0, 0.01, 3);
     velAlpha_  = makeDouble(formWidget, workFilter_.vel_alpha,  0.0, 1.0, 0.01, 3);
-    refArea_   = makeDouble(formWidget, workFilter_.ref_area,   0.0, 100000.0, 100.0, 1);
+    refArea_   = makeDouble(formWidget, workFilter_.ref_area,   1.0, 100000.0, 100.0, 1);
     resetN_    = makeInt   (formWidget, workFilter_.reset_n,    1, 100);
     warmupN_   = makeInt   (formWidget, workFilter_.warmup_n,   1, 100);
     maxRpe_    = makeDouble(formWidget, workFilter_.max_rpe,    0.1, 20.0, 0.1, 2);
@@ -198,13 +159,13 @@ void SettingsWidget::buildUi()
     roiFF_     = makeInt   (formWidget, workFilter_.roi_full_frame_interval, 1, 1000);
     gateEnable_= new QCheckBox("启用创新门", formWidget);
     gateEnable_->setChecked(workFilter_.gate_enabled);
-    gateEnable_->setToolTip(QString::fromUtf8(paramTip("gate_enabled")));
+    gateEnable_->setToolTip(ui_tooltips::text("gate_enabled"));
     gateSlack_ = makeDouble(formWidget, workFilter_.gate_slack_m, 0.0, 10.0, 0.1, 2);
     gateK_     = makeDouble(formWidget, workFilter_.gate_k,       0.0, 20.0, 0.5, 1);
     reacquireN_= makeInt   (formWidget, workFilter_.reacquire_n,  1, 100);
     jointPnpEnable_ = new QCheckBox("联合角点 PnP", formWidget);
     jointPnpEnable_->setChecked(workFilter_.joint_pnp_enabled);
-    jointPnpEnable_->setToolTip(QString::fromUtf8(paramTip("joint_pnp_enabled")));
+    jointPnpEnable_->setToolTip(ui_tooltips::text("joint_pnp_enabled"));
     jointEpsPx_   = makeDouble(formWidget, workFilter_.joint_solve_eps_px, 0.0, 10.0, 0.1, 2);
     rJumpMaxDeg_  = makeDouble(formWidget, workFilter_.r_jump_max_deg,     0.0, 180.0, 1.0, 1);
 
@@ -217,7 +178,7 @@ void SettingsWidget::buildUi()
         {jointEpsPx_, "joint_solve_eps_px"}, {rJumpMaxDeg_, "r_jump_max_deg"}
     };
     for (const auto& item : visionTips)
-        item.first->setToolTip(QString::fromUtf8(paramTip(item.second)));
+        item.first->setToolTip(ui_tooltips::text(item.second));
 
     addGridGroup("融合与质量门", 2, {
         {"弱观测平滑",  alphaMin_},
@@ -257,9 +218,9 @@ void SettingsWidget::buildUi()
     refineEdges_->addItems({"OFF", "ON"});
     refineEdges_->setCurrentIndex(workEdges_);
     refineEdges_->setMinimumWidth(90);
-    quadDec_->setToolTip(QString::fromUtf8(paramTip("quad_decimate")));
-    nThreads_->setToolTip(QString::fromUtf8(paramTip("nthreads")));
-    refineEdges_->setToolTip(QString::fromUtf8(paramTip("refine_edges")));
+    quadDec_->setToolTip(ui_tooltips::text("quad_decimate"));
+    nThreads_->setToolTip(ui_tooltips::text("nthreads"));
+    refineEdges_->setToolTip(ui_tooltips::text("refine_edges"));
 
     addGridGroup("检测性能", 3, {
         {"检测降采样", quadDec_},
@@ -271,18 +232,17 @@ void SettingsWidget::buildUi()
     // 端口必须能选：DetectionWorker 在 start() 里才开串口，而"自动"是取编号最小的
     // 那个口 —— 机器上还有别的串口（蓝牙虚拟口、板子调试口）时会连错。
     serialEnable_ = new QCheckBox("启用飞控下行", formWidget);
-    serialEnable_->setToolTip("默认关闭。启用后仍需遥控 AUX1 授权；油门始终由 SBUS CH2 控制。");
+    serialEnable_->setToolTip(ui_tooltips::text("serial_enable"));
     serialPort_ = new QComboBox(formWidget);
     serialPort_->setMinimumWidth(110);   // 网格里只占 1/3 列宽
-    serialPort_->setToolTip("USB-RF / 串口设备所在的 COM 口。\n"
-                            "「自动」＝按编号取第一个能打开的口，多串口机器上可能挑错，"
-                            "建议明确选中自己的设备；刚插上设备时点「刷新」重新枚举。");
+    serialPort_->setToolTip(ui_tooltips::text("serial_port"));
     refreshPortsBtn_ = new QPushButton("刷新", formWidget);
     refreshPortsBtn_->setCursor(Qt::PointingHandCursor);
-    refreshPortsBtn_->setToolTip("重新枚举系统串口（设备刚插上/刚拔掉时用）");
+    refreshPortsBtn_->setToolTip(ui_tooltips::text("serial_refresh"));
     connect(refreshPortsBtn_, &QPushButton::clicked, this, &SettingsWidget::onRefreshPorts);
 
     auto* portRow = new QWidget(formWidget);
+    portRow->setToolTip(ui_tooltips::text("serial_port"));
     auto* portRowLay = new QHBoxLayout(portRow);
     portRowLay->setContentsMargins(0, 0, 0, 0);
     portRowLay->setSpacing(6);
@@ -308,7 +268,7 @@ void SettingsWidget::buildUi()
     pidLay->setContentsMargins(10, 14, 10, 10);
 
     pidEnable_ = new QCheckBox("启用视觉制导");
-    pidEnable_->setToolTip(QString::fromUtf8(paramTip("pid_enabled")));
+    pidEnable_->setToolTip(ui_tooltips::text("pid_enabled"));
 
     auto* meta = new QHBoxLayout;
     meta->addWidget(pidEnable_);
@@ -334,7 +294,7 @@ void SettingsWidget::buildUi()
     auto pidRow = [&](QFormLayout* f, const QString& label,
                       const QString& key, QWidget* w) {
         f->addRow(label + ":", w);
-        const QString tip = QString::fromUtf8(paramTip(key));
+        const QString tip = ui_tooltips::text(key);
         if (tip.isEmpty()) return;
         if (auto* lbl = f->labelForField(w)) lbl->setToolTip(tip);
         w->setToolTip(tip);
@@ -381,49 +341,53 @@ void SettingsWidget::buildUi()
     tuningHint->setWordWrap(true);
     controlAdvancedLay->addWidget(tuningHint);
 
-    auto channelGroup = [&](const QString& title,
-                            const QString& kpKey, QDoubleSpinBox*& kp,
-                            const QString& kiKey, QDoubleSpinBox*& ki,
-                            const QString& kdKey, QDoubleSpinBox*& kd,
-                            const QString& limKey, QDoubleSpinBox*& lim) {
+    // 通道行为由类型决定，避免显示标题增加英文后漏掉限幅或露出无效参数。
+    enum class PidAxis { Roll, Pitch, Yaw };
+    auto channelGroup = [&](PidAxis axis, const QString& title) {
+        const bool isYaw = axis == PidAxis::Yaw;
+        const QString key = axis == PidAxis::Roll ? "pid_roll"
+                          : axis == PidAxis::Pitch ? "pid_pitch" : "pid_yaw";
         auto* g = new QGroupBox(title);
         auto* f = new QFormLayout(g);
         f->setSpacing(4);
         f->setContentsMargins(8, 14, 8, 8);
-        kp  = makeDouble(g, 0.0, -60.0, 60.0, 0.5, 3);
-        ki  = makeDouble(g, 0.0, 0.0, 20.0, 0.05, 3);
-        kd  = makeDouble(g, 0.0, 0.0, 20.0, 0.1, 3);
-        lim = makeDouble(g, 45.0, 0.5, 45.0, 0.5, 1);
-        // 右列较窄：PID 数值框收窄，三通道并排才放得下
-        for (QDoubleSpinBox* s : {kp, ki, kd, lim}) s->setMinimumWidth(70);
-        pidRow(f, "响应 Kp", kpKey, kp);
-        if (title != "偏航") {
-            pidRow(f, "消除静差 Ki", kiKey, ki);
-            pidRow(f, "阻尼 Kd", kdKey, kd);
+        auto* kp = makeDouble(g, 0.0, -60.0, 60.0, 0.5, 3);
+        kp->setMinimumWidth(70);
+        pidRow(f, "响应 Kp", key + "_kp", kp);
+        QDoubleSpinBox* ki = nullptr;
+        QDoubleSpinBox* kd = nullptr;
+        if (!isYaw) {
+            ki = makeDouble(g, 0.0, -20.0, 20.0, 0.05, 3);
+            kd = makeDouble(g, 0.0, -20.0, 20.0, 0.1, 3);
+            ki->setMinimumWidth(70);
+            kd->setMinimumWidth(70);
+            pidRow(f, "消除静差 Ki", key + "_ki", ki);
+            pidRow(f, "阻尼 Kd", key + "_kd", kd);
         }
-        if (title == "横滚")
-            pidRow(f, "横滚/俯仰最大倾角 (deg)", limKey, lim);
-        else if (title == "偏航")
-            pidRow(f, "最大角速度 (deg/s)", limKey, lim);
+        if (axis == PidAxis::Roll) {
+            rollKp_ = kp; rollKi_ = ki; rollKd_ = kd;
+        } else if (axis == PidAxis::Pitch) {
+            pitchKp_ = kp; pitchKi_ = ki; pitchKd_ = kd;
+        } else {
+            yawKp_ = kp;
+            yawLim_ = makeDouble(g, workFilter_.pid.yaw.out_limit, 1.0, 45.0, 0.5, 1);
+            yawLim_->setMinimumWidth(70);
+            pidRow(f, "最大角速度 (deg/s)", "pid_yaw_lim", yawLim_);
+        }
         return g;
     };
 
+    // 只保留一个倾角输入框，应用时同时写入横滚与俯仰的单轴限幅。
+    rollLim_ = makeDouble(controlAdvancedBody_,
+        qMin(workFilter_.pid.roll.out_limit, workFilter_.pid.pitch.out_limit),
+        0.5, 30.0, 0.5, 1);
+    pidRow(dynamicsForm, "横滚/俯仰单轴限幅 (deg)", "pid_roll_lim", rollLim_);
+
     auto* hc = new QHBoxLayout;
     hc->setSpacing(8);
-    hc->addWidget(channelGroup("横滚 roll",
-        "pid_roll_kp", rollKp_, "pid_roll_ki", rollKi_,
-        "pid_roll_kd", rollKd_, "pid_roll_lim", rollLim_), 1);
-    hc->addWidget(channelGroup("俯仰 pitch",
-        "pid_pitch_kp", pitchKp_, "pid_pitch_ki", pitchKi_,
-        "pid_pitch_kd", pitchKd_, "pid_pitch_lim", pitchLim_), 1);
-    hc->addWidget(channelGroup("偏航 yaw",
-        "pid_yaw_kp", yawKp_, "pid_yaw_ki", yawKi_,
-        "pid_yaw_kd", yawKd_, "pid_yaw_lim", yawLim_), 1);
-    // PC 初期飞行只做小角度水平修正；飞控仍保留 ±30° 的最终硬限幅。
-    // UI 将外环工作限幅收紧到 10°，避免旧注册表里的 30° 值被无意带入首飞。
-    rollLim_->setRange(0.5, 10.0);
-    pitchLim_->setRange(0.5, 10.0);
-    yawLim_->setRange(1.0, 45.0);
+    hc->addWidget(channelGroup(PidAxis::Roll, "横滚 roll"), 1);
+    hc->addWidget(channelGroup(PidAxis::Pitch, "俯仰 pitch"), 1);
+    hc->addWidget(channelGroup(PidAxis::Yaw, "偏航 yaw"), 1);
     controlAdvancedLay->addLayout(hc);
     pidBodyLay->addWidget(controlAdvancedBtn_);
     pidBodyLay->addWidget(controlAdvancedBody_);
@@ -453,12 +417,12 @@ void SettingsWidget::buildUi()
     btnRow->setSpacing(10);
 
     restoreBtn_ = new QPushButton("恢复默认");
-    restoreBtn_->setToolTip("将各输入框恢复出厂默认值（仍须点「应用」才生效）");
+    restoreBtn_->setToolTip(ui_tooltips::text("restore"));
     connect(restoreBtn_, &QPushButton::clicked, this, &SettingsWidget::onRestoreDefaults);
 
     applyBtn_ = new QPushButton("应用");
     applyBtn_->setObjectName("applyButton");
-    applyBtn_->setToolTip("保存并生效：滤波/PID 立即热更（运行中 PID 也可），检测参数下次开始检测生效");
+    applyBtn_->setToolTip(ui_tooltips::text("apply"));
     connect(applyBtn_, &QPushButton::clicked, this, &SettingsWidget::onApply);
 
     btnRow->addWidget(restoreBtn_);
@@ -520,13 +484,36 @@ void SettingsWidget::setValues(const FilterConfig& filter, double decimate,
                                int threads, int edges)
 {
     workFilter_ = filter;
+    // 历史设置可能超范围或非有限。控件负责范围/精度，工作副本必须取同一值。
+    const FilterConfig defaults;
+    const auto finite = [](double& value, double fallback) {
+        if (!std::isfinite(value)) value = fallback;
+    };
+    for (auto member : {&FilterConfig::alpha_min, &FilterConfig::alpha_max,
+                       &FilterConfig::vel_alpha, &FilterConfig::ref_area,
+                       &FilterConfig::max_rpe, &FilterConfig::roi_margin,
+                       &FilterConfig::gate_slack_m, &FilterConfig::gate_k,
+                       &FilterConfig::joint_solve_eps_px, &FilterConfig::r_jump_max_deg})
+        finite(workFilter_.*member, defaults.*member);
+    finite(workFilter_.pid.standoff_m, defaults.pid.standoff_m);
+    finite(workFilter_.pid.fade_deg_per_s, defaults.pid.fade_deg_per_s);
+    finite(workFilter_.pid.vel_limit_mps, defaults.pid.vel_limit_mps);
+    for (auto member : {&PidConfig::roll, &PidConfig::pitch, &PidConfig::yaw}) {
+        auto& tuning = workFilter_.pid.*member;
+        const auto& fallback = defaults.pid.*member;
+        finite(tuning.kp, fallback.kp);
+        finite(tuning.ki, fallback.ki);
+        finite(tuning.kd, fallback.kd);
+        finite(tuning.out_limit, fallback.out_limit);
+    }
     workFilter_.pose_feedback_enabled = false;
     workFilter_.guidance_v2_enabled = true;
     workFilter_.guidance_v3_enabled = true;
-    workDecimate_ = decimate;
+    workDecimate_ = std::isfinite(decimate) ? decimate : 1.0;
     workThreads_ = threads;
-    workEdges_ = edges;
+    workEdges_ = edges == 0 ? 0 : 1;
     wireUiFromWork();
+    wireUiToWork();
 }
 
 // ─── 串口连接参数 ─────────────────────────────────────────────────────────
@@ -587,6 +574,8 @@ void SettingsWidget::setSerialConfig(bool enabled, const QString& port, int baud
 
 void SettingsWidget::wireToDefaults()
 {
+    serialEnable_->setChecked(false);
+    serialPort_->setCurrentIndex(serialPort_->findData(QString("auto")));
     alphaMin_ ->setValue(factoryFilter_.alpha_min);
     alphaMax_ ->setValue(factoryFilter_.alpha_max);
     velAlpha_ ->setValue(factoryFilter_.vel_alpha);
@@ -675,9 +664,9 @@ void SettingsWidget::pidToUi(const PidConfig& p)
     const double sharedTiltLimit = qMin(p.roll.out_limit, p.pitch.out_limit);
     rollLim_->setValue(sharedTiltLimit);
     pitchKp_->setValue(p.pitch.kp); pitchKi_->setValue(p.pitch.ki);
-    pitchKd_->setValue(p.pitch.kd); pitchLim_->setValue(sharedTiltLimit);
-    yawKp_->setValue(p.yaw.kp);    yawKi_->setValue(p.yaw.ki);
-    yawKd_->setValue(p.yaw.kd);    yawLim_->setValue(p.yaw.out_limit);
+    pitchKd_->setValue(p.pitch.kd);
+    yawKp_->setValue(p.yaw.kp);
+    yawLim_->setValue(p.yaw.out_limit);
 }
 
 void SettingsWidget::pidFromUi(PidConfig& p)
@@ -697,6 +686,8 @@ void SettingsWidget::pidFromUi(PidConfig& p)
 
 void SettingsWidget::onApply()
 {
+    // 默认按钮/键盘触发应用时，先提交仍在编辑的数字文本。
+    for (auto* editor : findChildren<QAbstractSpinBox*>()) editor->interpretText();
     wireUiToWork();
     emit applied();
 }

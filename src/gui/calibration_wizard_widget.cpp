@@ -1,4 +1,6 @@
 #include "calibration_wizard_widget.h"
+#include <QScopedValueRollback>
+#include <QScopeGuard>
 #include "calibration.h"
 #include "device_store.h"
 
@@ -473,6 +475,7 @@ void CalibrationWizardWidget::onCapture()
 
 void CalibrationWizardWidget::onCompute()
 {
+    if (computing_ || !savedPath_.isEmpty()) return;
     if (imagePoints_.size() < 5) {
         QMessageBox::warning(this, "图像不足",
             QString("至少需要5张图像，当前仅有%1张。请继续采集。").arg(imagePoints_.size()));
@@ -483,6 +486,17 @@ void CalibrationWizardWidget::onCompute()
         return;
     }
 
+    QScopedValueRollback<bool> computing(computing_, true);
+    computeBtn_->setEnabled(false);
+    captureBtn_->setEnabled(false);
+    const auto recoverOnFailure = qScopeGuard([this]() {
+        if (savedPath_.isEmpty()) {
+            calibrated_ = false;
+            computeBtn_->setEnabled(imagePoints_.size() >= 5);
+            resultLabel_->setVisible(false);
+            statusLabel_->setText("本次标定未保存，可重新计算或重新采集。");
+        }
+    });
     cv::Size imageSize(sampleW_ > 0 ? sampleW_ : 640,
                        sampleH_ > 0 ? sampleH_ : 480);
 
@@ -490,10 +504,16 @@ void CalibrationWizardWidget::onCompute()
     D_ = cv::Mat::zeros(1, 5, CV_64F);
     std::vector<cv::Mat> rvecs, tvecs;
 
-    rms_ = cv::calibrateCamera(objectPoints_, imagePoints_, imageSize,
-        K_, D_, rvecs, tvecs,
-        cv::CALIB_RATIONAL_MODEL,
-        cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 100, 1e-6));
+    try {
+        rms_ = cv::calibrateCamera(objectPoints_, imagePoints_, imageSize,
+            K_, D_, rvecs, tvecs,
+            cv::CALIB_RATIONAL_MODEL,
+            cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 100, 1e-6));
+    } catch (const cv::Exception&) {
+        QMessageBox::warning(this, "标定计算失败",
+            "当前样本无法完成标定。可以重新计算，或点击重新采集后从不同角度拍摄。");
+        return;
+    }
 
     calibrated_ = true;
     captureBtn_->setEnabled(false);
@@ -576,6 +596,7 @@ void CalibrationWizardWidget::resetCollection()
 
 void CalibrationWizardWidget::onRetry()
 {
+    if (computing_) return;
     // Reset capture state
     imagePoints_.clear();
     objectPoints_.clear();
