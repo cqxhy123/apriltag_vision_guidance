@@ -249,7 +249,7 @@ void SettingsWidget::buildUi()
     portRowLay->addWidget(serialPort_, 1);
     portRowLay->addWidget(refreshPortsBtn_);
 
-    auto* linkContract = new QLabel("V3 自动 · 115200 8N1 · AUX1 授权 · 油门保持人工", formWidget);
+    auto* linkContract = new QLabel("完整视觉数据 · 115200 8N1 · 油门保持人工", formWidget);
     linkContract->setObjectName("hintText");
     linkContract->setWordWrap(true);
     addGridGroup("飞控链路（下次开始检测生效）", 2, {
@@ -272,7 +272,7 @@ void SettingsWidget::buildUi()
 
     auto* meta = new QHBoxLayout;
     meta->addWidget(pidEnable_);
-    auto* protocolNote = new QLabel("协议由系统自动管理（V3）");
+    auto* protocolNote = new QLabel("测量始终随图像发送，制导目标独立启用");
     protocolNote->setObjectName("hintText");
     meta->addWidget(protocolNote);
     meta->addStretch();
@@ -506,9 +506,6 @@ void SettingsWidget::setValues(const FilterConfig& filter, double decimate,
         finite(tuning.kd, fallback.kd);
         finite(tuning.out_limit, fallback.out_limit);
     }
-    workFilter_.pose_feedback_enabled = false;
-    workFilter_.guidance_v2_enabled = true;
-    workFilter_.guidance_v3_enabled = true;
     workDecimate_ = std::isfinite(decimate) ? decimate : 1.0;
     workThreads_ = threads;
     workEdges_ = edges == 0 ? 0 : 1;
@@ -646,9 +643,6 @@ void SettingsWidget::wireUiToWork()
     workDecimate_ = quadDec_->value();
     workThreads_  = nThreads_->value();
     workEdges_    = refineEdges_->currentIndex();
-    workFilter_.pose_feedback_enabled = false;
-    workFilter_.guidance_v2_enabled    = true;
-    workFilter_.guidance_v3_enabled    = true;
     pidFromUi(workFilter_.pid);
 }
 
@@ -708,7 +702,7 @@ void SettingsWidget::updatePidEnabledState()
                 "竖直板正对约定，符号反了须 Kp 与 Kd 同时翻负号（D 是相加项，单独翻 Kp 会让 D 变正反馈）。运行中点「应用」即可热更 PID；\n"
                 "未点应用直接开始检测时，将沿用上次应用的值。")
             : QString::fromUtf8(
-                "制导未启用：不会下行姿态/偏航速率指令，下面参数不参与。\n"
-                "需同时启用飞控下行并完成可靠视觉锁定，才会发送 V3 MSG_GUIDANCE_TARGET；油门始终由遥控器独立控制。"));
+                "制导未启用：报文中的控制目标不可用，下面参数不参与。\n"
+                "启用飞控下行后仍发送位置、实际姿态、速度及质量状态；油门由遥控器控制。"));
     }
 }

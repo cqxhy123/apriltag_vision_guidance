@@ -44,10 +44,10 @@ struct TagReject {
 
 struct FusedPose {
     cv::Mat T_pltf_in_cam;
-    double distance;
-    double total_area;
-    int    tag_count;
-    bool   valid;
+    double distance = 0;
+    double total_area = 0;
+    int    tag_count = 0;
+    bool   valid = false;
     bool   predicted = false;
     // 平台相对相机的平动速度，**板坐标系**（=平台系，x右 y上 z指向相机），单位 **m/s**。
     // 由「相机在板系的位置」p = −Rᵀt 的**负导数**（=dp/dt 反号）在相邻**有效**量测间
@@ -55,8 +55,9 @@ struct FusedPose {
     // 制导使用前必须用当前姿态 R 转到相机系、再 camera_to_body_frd() 置换到机体 FRD。
     // 丢标外推期间保持最后一次有效值。
     cv::Vec3d vel_board_mps = {0.0, 0.0, 0.0};
+    bool velocity_valid = false; // 已完成至少一次有效观测间差分；外推/初始化不置位
 
-    // 滤波前（IPPE+融合，未经 EWMA）的相机系位姿。外推帧没有真实量测 ⇒ has_raw=false。
+    // 滤波前融合候选；门拒后的预测也可保留被拒候选供日志，has_raw不代表有效。
     cv::Vec3d raw_t = {0, 0, 0};
     cv::Vec4d raw_q = {1, 0, 0, 0};
     bool   has_raw = false;
@@ -143,17 +144,6 @@ struct FilterConfig {
     double joint_solve_eps_px = 0.5;   // 两候选解重投影误差差 ≤ 此值 → 按“与上帧 R 最近”破平
     double r_jump_max_deg     = 35.0;  // 选定解 R 与上帧 R 夹角超此值 → 视为可疑（平面翻转）
 
-    // 定点量测下行开关（MSG_POSE_FEEDBACK，30B）：开启后把位姿当**量测**发给
-    // 飞控，由其自身估计器融合，用于定点自稳定模式补 IMU/GPS 漂移。
-    // 与 pid.enabled 完全独立 —— 那是把位姿当**指令**（PC 闭位置环）发给飞控，
-    // 两者语义与帧都不同，可同时开（PC 端无模式概念，两帧都发，FC 按模式订阅）。
-    bool pose_feedback_enabled = false;
-
-    // 指令帧版本（0x02 v1 / 0x04 v2 / 0x05 v3）。默认发 v3；飞控未升级
-    // 时会静默丢弃 v2 → 制导失效，此时关掉本项回退旧帧。与 pid.enabled 独立。
-    bool guidance_v2_enabled = true;
-    bool guidance_v3_enabled = true; // 新版会话指令 0x05 优先于 v2
-
     PidConfig pid;   // 视觉制导 PID（目标姿态角），热更新
 };
 
@@ -189,7 +179,7 @@ struct FrameLog {
     int       warmup = 0;               // 重捕渐升剩余帧数
     int       lost_count = 0;           // 当前连续丢失帧数
 
-    bool      has_raw = false;          // 滤波前融合位姿是否有效
+    bool      has_raw = false;          // 是否记录滤波前融合候选；不等同测量通过检查
     cv::Vec3d raw_t = {0, 0, 0};        // 相机系 m
     cv::Vec4d raw_q = {1, 0, 0, 0};     // 相机系
 
@@ -207,17 +197,19 @@ struct FrameLog {
     bool      pid_enabled = false;
     cv::Vec3d pid_target = {0, 0, 0}; // roll/pitch(°), yaw_rate(°/s)
 
-    bool      send_guidance = false;    // 本帧是否提交指令给发送线程；实际写入看 tx_ok
+    bool      send_guidance = false;    // 本帧完整报文是否含可用控制目标；实际写入看 tx_ok
     cv::Vec3d send_guidance_cmd = {0, 0, 0}; // roll/pitch(°), yaw_rate(°/s)
     int       send_flags = 0;           // bit0 可用 / bit1 外推 / bit2 回中
-    int       send_seq = -1;            // 本帧提交的指令序号（PC 侧计数器；无提交=-1）
-    bool      send_pose = false;        // 本帧是否提交 0x03 给发送线程
-    int       send_pose_flags = 0;
-    // 消费到的新指令帧写入结果，按 seq 关联、异步延后。发送线程快于检测线程时
+    int       send_seq = -1;            // 本帧提交的完整报文序号；无提交=-1
+    // 消费到的新完整报文写入结果，按 seq 关联、异步延后。发送线程快于检测线程时
     // 仅保留最新结果；同一结果不会在多行重复。`tx_ok`：-1 无新结果 / 0 失败 / 1 成功。
     int       tx_seq = -1;
     int       tx_ok = -1;
-    uint64_t  guidance_session = 0; // 日志内 seq 的会话域；0表示兼容格式
+    bool packet_submitted = false;
+    uint16_t packet_status = 0;
+    uint64_t sample_time_ms = 0, receive_time_ms = 0;
+
+    uint64_t  guidance_session = 0; // 检测会话号，全部报文共享
 };
 
 // 标签级状态：见 FrameLog 表头。

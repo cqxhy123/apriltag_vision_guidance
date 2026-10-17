@@ -74,6 +74,8 @@ set(CORE_HEADERS
     ${ROOT}/include/core/capture_thread.h
     ${ROOT}/include/core/serial_link.h
     ${ROOT}/include/core/detection_snapshot.h
+    ${ROOT}/include/core/source_time.h
+    ${ROOT}/include/core/vision_output.h
     ${ROOT}/include/core/vision_protocol.h
     ${ROOT}/include/core/coordinate.h
     ${ROOT}/include/core/flight_channels.h

@@ -154,7 +154,7 @@ bool FlightView::resolve(const FlightChannel& def, double& out) const
     else if (def.key == "roll") { if (validPose) { out = snap_->fused_roll_deg;   return true; } }
     else if (def.key == "pitch"){ if (validPose) { out = snap_->fused_pitch_deg;  return true; } }
     else if (def.key == "yaw")  { if (validPose) { out = snap_->fused_yaw_deg;    return true; } }
-    // 真航向（机体相对板），定点量测帧下发的就是它
+    // 默认前视安装下机头相对板面的航向；报文用四元数表达完整实际姿态
     else if (def.key == "vyaw") { if (validPose) { out = snap_->fused_yaw_board_deg; return true; } }
     else if (def.key == "vx")   { if (validPose) { out = snap_->fused_vx_mps;     return true; } }
     else if (def.key == "vy")   { if (validPose) { out = snap_->fused_vy_mps;     return true; } }

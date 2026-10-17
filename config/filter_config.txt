@@ -60,13 +60,7 @@ roi_margin = 0.3
 #   防止 ROI 漂移导致平台丢失
 roi_full_frame_interval = 30
 
-# 兼容字段：飞控 v5 没有 MSG_POSE_FEEDBACK 消费方，GUI 会固定归一化为 0。
-pose_feedback_enabled = 0
-
-# 兼容字段：GUI 当前固定 V3，以下值不会作为现场版本选择入口。
-guidance_v2_enabled = 1
-# 固定 v3(0x05)，飞控需同步升级。
-guidance_v3_enabled = 1
+# 串口固定使用完整视觉数据报文，测量随新图像发送，制导开关仅控制目标有效性。
 
 # ── 视觉制导 PID（roll/pitch 目标角 + yaw 目标角速度）─────────────────────
 # 竖直标签板：机体 FRD x前/y右/z下。

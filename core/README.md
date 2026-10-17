@@ -2,6 +2,8 @@
 
 零 Qt 依赖的静态库，提供 AprilTag 检测、位姿融合、ROI 加速、串口通信、CSV 记录等功能。由顶层应用工程 `add_subdirectory(core)` 集成，也可独立构建。
 
+当前构建面向 Windows x64 / MSVC，串口实现使用 Win32 API。
+
 ## 依赖
 
 | 库 | 用途 |
@@ -14,9 +16,11 @@
 | 文件 | 功能 |
 |---|---|
 | `tag_detector.cpp` | AprilTag 检测（自适应阈值 + 四边形提取 + PnP） |
-| `fusion.cpp` / `fusion_pipeline.cpp` | 多标签加权融合（EWMA + 重投影误差过滤 + ROI） |
+| `fusion.cpp` / `fusion_pipeline.cpp` | 多标签联合 PnP / 加权融合、质量检查、EWMA 与速度估计 |
 | `capture_thread.cpp` | 线程化 `cv::VideoCapture` 封装 |
-| `transmit_thread.cpp` | 异步串口发送 |
+| `transmit_thread.cpp` | 完整视觉数据报文的异步发送、时效检查与重置标记维护 |
+| `vision_protocol.h` / `vision_output.h` | 唯一串口格式、测量坐标转换与有效性 |
+| `source_time.h` | 源时间验证与有效差分间隔判断 |
 | `pid_guidance.cpp` | 位置与速度生成目标姿态角、偏航目标角速度 |
 | `serial_link.cpp` | Win32 串口封装 |
 | `quaternion.cpp` | 四元数 ↔ 欧拉角 ↔ 旋转矩阵 |
@@ -104,6 +108,14 @@ apriltag_detections_destroy(dets);
 apriltag_detector_destroy(td);
 tag36h11_destroy(tf);
 ```
+
+## 数据输出
+
+核心库只定义一种完整视觉数据报文。`make_vision_measurement()` 从 `FusedPose` 生成位置、实际姿态及速度字段；调用者补充会话、序号、样本时间、质量与可选制导目标，再通过 `FixedRateTransmitter::sendPacket()` 提交。
+
+`FusionPipeline::process()` 是面积加权融合与时序滤波示例；需要与 GUI 相同的多标签联合求解时，先调用 `fuse_poses_joint()`，按质量拒绝规则处理回退，再调用 `applyFilter()`。
+
+实际姿态不是相机系欧拉角，位置原点也不是质心。数据定义见[视觉测量说明](../docs/visual_measurements.md)，字节布局和解析示例见[串口协议](../docs/serial_protocol.md)。源时间不可靠时，不得将默认循环步长用于生成有效速度。
 
 ## 测试
 

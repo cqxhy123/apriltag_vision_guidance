@@ -19,6 +19,8 @@
 
 #include "calibration.h"
 #include "coordinate.h"
+#include "vision_output.h"
+#include "source_time.h"
 #include "guidance_session.h"
 
 namespace fs = std::filesystem;
@@ -214,9 +216,9 @@ void DetectionWorker::start(const DetectionConfig& config)
     fusionPipeline_ = std::make_unique<FusionPipeline>(filterConfig_);
     pidGuidance_.configure(filterConfig_.pid);
     pidGuidance_.reset();             // configure 保留上次输出（热更用），启动需从零开始
-    lastTarget_ = AttitudeTarget{};   // 重置保持目标
+    referenceResetPending_ = true;
     guidanceSeq_ = 0;                 // 新会话起点
-    { // 每次检测启动均分配会话，允许本次运行切换到 v3
+    { // 每次检测启动均分配新的测量会话
         const QString stateDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(stateDir);
         QLockFile sessionLock(stateDir + "/vision-session.lock");
@@ -230,11 +232,10 @@ void DetectionWorker::start(const DetectionConfig& config)
         sessions.sync();
         if (sessions.status() != QSettings::NoError) { emit errorOccurred("Cannot persist guidance session"); cleanup(); return; }
     }
-    lastPose_ = PoseFeedback{};       // 重置定点量测帧
     lastSrcMs_ = -1;
+    lastSourceTimeKnown_ = false;
     lastDisplayMs_ = -(int64_t)kDisplayMinIntervalMs;   // 首帧立即显示，不等限流窗口
     guidanceEngaged_ = false;         // 首次锁定前不发目标帧
-    poseEngaged_ = false;             // 首次锁定前不发量测帧
 
     // Open capture
     if (isVideoMode_) {
@@ -299,8 +300,6 @@ void DetectionWorker::start(const DetectionConfig& config)
     serialWasConnected_ = false;
     if (enableSerial_) {
         transmitter_ = new FixedRateTransmitter(20);
-        transmitter_->setUseV2(config.filterConfig.guidance_v2_enabled);
-        transmitter_->setUseV3(config.filterConfig.guidance_v3_enabled);
         bool serialOk = false;
         if (serialPort_ == "auto" || serialPort_.empty()) {
             serialOk = transmitter_->open_auto(serialBaud_);
@@ -470,13 +469,10 @@ void DetectionWorker::resetTemporalState()
     if (fusionPipeline_) fusionPipeline_->reset();   // 清滤波（位置/速度/丢失/准入/外推）
     pidGuidance_.reset();                            // 清 PID 积分与输出
     guidanceEngaged_ = false;                        // 回到"首次锁定前不发帧"
-    poseEngaged_     = false;
-    lastTarget_      = AttitudeTarget{};
-    lastPose_        = PoseFeedback{};
-    // **不重置 guidanceSeq_**：报文会话属于"连接"、不属于"视频"。回绕后若序号归零，
-    // 而飞控会话仍有效 → 新低序号被判倒序(ooo) → 且倒序帧会刷新飞控会话时间 → 永久
-    // 卡死无法恢复。序号在同一连接期间必须保持连续。
+    // 视频回绕只重置视觉时序；检测会话内的报文序号保持连续。
+    referenceResetPending_ = true;
     lastSrcMs_       = -1;
+    lastSourceTimeKnown_ = false;
 }
 
 void DetectionWorker::processNextFrame()
@@ -496,8 +492,8 @@ void DetectionWorker::processNextFrame()
             t0_ = std::chrono::steady_clock::now();
             return;
         }
-        srcMs = (int64_t)videoCapture_->get(cv::CAP_PROP_POS_MSEC);   // 视频源时间(ms)
-        if (lastSrcMs_ >= 0 && srcMs < lastSrcMs_) looped = true;      // 源时间回绕(无缝循环)
+        srcMs = checked_source_time_ms(videoCapture_->get(cv::CAP_PROP_POS_MSEC));
+        if (srcMs >= 0 && lastSrcMs_ >= 0 && srcMs < lastSrcMs_) looped = true;
     } else if (captureThreadA_) {
         // 超时须长于相机周期（约 32ms），否则轮询早到时该轮空转跳过；
         // 又须有限：stop() 是 BlockingQueued 到本线程的，会等这一读返回。
@@ -608,15 +604,19 @@ void DetectionWorker::processNextFrame()
     // 帧间隔逐帧更新，且**必须早于融合** —— 融合内按累计真实时间差分求速度。
     // 逐帧（不只在有效帧）更新：相机周期与检测成败无关，且若只在有效帧更新，
     // 重捕首帧的间隔会跨整个丢失期。
-    // nowMs = 主机接收时刻（相对启动），供 0x03 时间戳与 CSV 用。
+    // nowMs 为本轮检测相对时间，供 CSV 关联；报文另记录真实取帧时钟。
     int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0_).count();
     // 帧间隔取自**源时间**（相机采集时刻 / 视频 POS_MSEC），比"检测结束时刻"更接近曝光；
-    // 视频还因此与播放速度无关。源时间未推进 → 用默认值。
-    double frameDt = (lastSrcMs_ >= 0 && srcMs > lastSrcMs_)
-                   ? (double)(srcMs - lastSrcMs_) / 1000.0 : 0.033;
+    // 无可靠时间间隔时重建差分基准，不能以默认33ms计算“有效速度”。
+    const SourceFrameTiming timing = source_frame_timing(srcMs, lastSrcMs_, lastSourceTimeKnown_);
+    const double frameDt = timing.dt_s;
     lastSrcMs_ = srcMs;
-    if (frameDt <= 0.0) frameDt = 0.033;
+    lastSourceTimeKnown_ = timing.sample_known;
+    if (!timing.interval_known) {
+        fusionPipeline_->reset();
+        referenceResetPending_ = true;
+    }
     // 融合差分用**真实**间隔（速度 = Δp/Δt 必须真实；跨丢帧的 dt_accum 也靠它累加）。
     // PID 积分步长**单独钳制**，防止一次长间隔把积分器踹飞。
     const double pidDt = std::min(frameDt, 0.25);
@@ -667,7 +667,7 @@ void DetectionWorker::processNextFrame()
     // 为骑过短暂遮挡设计的 —— 按标签数把它掐掉等于废掉外推功能。
     // 重捕准入（第一批 C）：长丢失后连续通过创新门的帧数不足（reacquiring）时，
     // 即便位姿可用也不让制导跟随 —— 避免刚重捕就吃一帧不可靠位姿，按丢失回中。
-    const bool guidanceTagOk = !fused.reacquiring
+    const bool guidanceTagOk = timing.interval_known && !fused.reacquiring
         && (fused.predicted || fused.tag_count >= filterConfig_.pid.min_tags);
 
     cv::Vec3d velBody(0, 0, 0);
@@ -677,14 +677,14 @@ void DetectionWorker::processNextFrame()
     // ── 逐帧日志（第一批 A）：本帧一行，永远写（CSV 关时 logger 未开，write 自动无操作）──
     FrameLog fl;
     fl.timestamp_ms    = nowMs;
-    fl.guidance_session = filterConfig_.guidance_v3_enabled ? guidanceSession_ : 0;
+    fl.guidance_session = guidanceSession_;
     fl.frame_id        = frameId_;
     fl.dt_ms           = frameDt * 1000.0;
     fl.pose_ok         = poseUsable;
     fl.predicted       = fused.predicted;
     fl.guidance_tag_ok = guidanceTagOk;
     fl.reacquiring     = fused.reacquiring;
-    fl.tags_detected   = (int)(poses.size() + rejects.size());
+    fl.tags_detected   = nd; // 底层解码数，包含后续求解失败/被拒结果
     fl.tags_inliers    = fused.tag_count;
     fl.total_area      = fused.total_area;
     fl.warmup          = fused.warmup;
@@ -733,7 +733,7 @@ void DetectionWorker::processNextFrame()
         const double vmag = cv::norm(velBody);
         if (vlim > 0.0 && vmag > vlim) { velBody *= (vlim / vmag); fl.vel_clamped = true; }
 
-        // 视觉制导 PID → roll/pitch 目标角 + yaw 目标角速度（默认 V3，29B）
+        // 视觉制导 PID → roll/pitch 目标角 + yaw 目标角速度
         // 与串口是否连着无关：台架调试不开串口也要能在飞行页看到输出。
         if (filterConfig_.pid.enabled && guidanceTagOk) {
             PidGuidance::Input in;
@@ -750,58 +750,8 @@ void DetectionWorker::processNextFrame()
 
             pidOut = pidGuidance_.update(in);
             guidanceEngaged_ = true;
-            if (transmitter_ && enableSerial_) {
-                lastTarget_.roll_deg      = (float)pidOut.roll_deg;
-                lastTarget_.pitch_deg     = (float)pidOut.pitch_deg;
-                lastTarget_.yaw_rate_dps  = (float)pidOut.yaw_rate_dps;
-                lastTarget_.usable        = pidOut.valid;
-                lastTarget_.predicted     = pidOut.predicted;
-                lastTarget_.fading        = pidOut.fading;
-                lastTarget_.seq           = ++guidanceSeq_;      // v2：新指令新号
-                lastTarget_.timestamp_ms  = (uint32_t)nowMs;     // v2：生成时刻
-                lastTarget_.session_id = guidanceSession_;
-                transmitter_->sendTarget(lastTarget_);
-                fl.send_guidance = true;
-                fl.send_guidance_cmd = cv::Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_rate_dps);
-                fl.send_flags = (lastTarget_.usable ? 1 : 0)
-                              | (lastTarget_.predicted ? 2 : 0)
-                              | (lastTarget_.fading ? 4 : 0);
-                fl.send_seq = (int)lastTarget_.seq;   // 本帧提交的指令序号（供与 tx_seq 关联）
-            }
         }
         lap(PS_CTRL);   // 位姿分解 + 平台中心标绘 + 速度换算 + 制导 PID/下发
-
-        // 定点量测帧（MSG_POSE_FEEDBACK，30B）：此模式下 PC 是传感器不是控制器 ——
-        // 飞控自己的估计器把本帧当低频绝对量测，补 IMU/GPS 的长期漂移。
-        // **但飞控 v5 没有消费方**（无位置估计器、无绝对航向参考），对接 v5 时应保持关闭；
-        // 这一段是为将来的定点模式保留的。
-        // 与 pid.enabled 相互独立，两个开关各自管自己的帧。
-        // 外推帧照样下发但 valid=0：外推位置是猜的，当量测喂估计器就是喂假数据，
-        // 由飞控按 valid 丢弃（predicted 位留给日志/调试看）。
-        if (filterConfig_.pose_feedback_enabled) {
-            lastPose_.timestamp_ms = (uint32_t)nowMs;
-            lastPose_.px = (float)dp.pos_body(0);
-            lastPose_.py = (float)dp.pos_body(1);
-            lastPose_.pz = (float)dp.pos_body(2);
-            lastPose_.yaw_meas_deg = (float)dp.yaw_board_deg;
-            // 置信度：与状态栏同一口径（标签总面积 / 参考面积）。外推帧的
-            // fused.total_area 恒为 0，故置信度自然是 0 —— 语义正确。
-            lastPose_.confidence = (uint8_t)std::min(100.0,
-                100.0 * fused.total_area / filterConfig_.ref_area);
-            lastPose_.tag_count = (uint8_t)fused.tag_count;
-            double rpeMax = 0.0;
-            for (const auto& tp : poses)
-                if (tp.rpe > rpeMax) rpeMax = tp.rpe;
-            lastPose_.max_rpe_x10 = (uint8_t)std::min(255.0, rpeMax * 10.0);
-            lastPose_.usable     = !fused.predicted;
-            lastPose_.predicted =  fused.predicted;
-            poseEngaged_ = true;
-            if (transmitter_ && enableSerial_) {
-                transmitter_->sendPose(lastPose_);
-                fl.send_pose = true;
-                fl.send_pose_flags = (lastPose_.usable ? 1 : 0) | (lastPose_.predicted ? 2 : 0);
-            }
-        }
 
         // CSV 日志已移到本函数末尾统一写（帧行 + 标签行），见下方「逐帧日志写盘」。
     }
@@ -811,10 +761,8 @@ void DetectionWorker::processNextFrame()
     // fading=1 下发 —— 见 PidGuidance::update 里对 valid 语义的说明。
     // 注意这是「滑行」而非「刹停」：姿态归零 = 横向力归零，飞机保持最后的
     // 相对速度漂移，需靠遥控接手。
-    // guidanceEngaged_ 门控：首次锁定前不发帧。
-    // 注意条件里**必须**含 !guidanceTagOk：单标签帧若两边都不走，本帧就不发（发送线程
-    // **不重发**）—— 飞控会一直按上一次(非回中)指令飞到超时，而不是这里要的
-    // "按丢失处理走回中斜坡"。
+    // guidanceEngaged_ 门控：首次满足制导条件前，不输出可用控制目标。
+    // 标签准入不足也走回中，测量输出仍按独立有效性处理。
     if ((!poseUsable || !guidanceTagOk)
         && filterConfig_.pid.enabled && guidanceEngaged_) {
         PidGuidance::Input in;
@@ -822,39 +770,6 @@ void DetectionWorker::processNextFrame()
         in.valid = false;
         pidOut = pidGuidance_.update(in);
         fl.fading = true;
-        if (transmitter_ && enableSerial_) {
-            lastTarget_.roll_deg      = (float)pidOut.roll_deg;
-            lastTarget_.pitch_deg     = (float)pidOut.pitch_deg;
-            lastTarget_.yaw_rate_dps  = (float)pidOut.yaw_rate_dps;
-            lastTarget_.usable        = pidOut.valid;
-            lastTarget_.predicted     = false;
-            lastTarget_.fading        = pidOut.fading;
-            lastTarget_.seq           = ++guidanceSeq_;      // v2：回中也是一条新指令
-            lastTarget_.timestamp_ms  = (uint32_t)nowMs;
-            lastTarget_.session_id = guidanceSession_;
-                transmitter_->sendTarget(lastTarget_);
-            fl.send_guidance = true;
-            fl.send_guidance_cmd = cv::Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_rate_dps);
-            fl.send_flags = (lastTarget_.usable ? 1 : 0)
-                          | (lastTarget_.predicted ? 2 : 0)
-                          | (lastTarget_.fading ? 4 : 0);
-            fl.send_seq = (int)lastTarget_.seq;
-        }
-    }
-
-    // 定点量测帧的丢失分支：把最后一帧可信量测以 valid=0 重发。数值与 timestamp
-    // 都**不刷新** —— 时间戳停在最后一次真实量测的时刻，飞控据此能区分
-    // 「链路活着但视觉瞎了」（收到 timestamp 不变的帧）与「链路断了」（彻底收不到），
-    // 这是静默断流给不了的信息。刷新 timestamp 就等于伪造新鲜度，绝不能做。
-    if (!poseUsable && filterConfig_.pose_feedback_enabled && poseEngaged_) {
-        lastPose_.usable     = false;
-        lastPose_.predicted = false;
-        lastPose_.confidence = 0;   // 此刻没看到任何标签
-        if (transmitter_ && enableSerial_) {
-            transmitter_->sendPose(lastPose_);
-            fl.send_pose = true;
-            fl.send_pose_flags = 0;   // usable=0, predicted=0（本分支即"不可用"）
-        }
     }
 
     // ── 逐帧日志写盘（第一批 A）：帧行永远写；标签行覆盖 接受(0)/未知(1)/RPE(2)/MAD(3) ──
@@ -873,8 +788,54 @@ void DetectionWorker::processNextFrame()
     } else {
         fl.reject_code = REJ_NONE;      // 量测可用（若在重捕准入，见 reacquiring 列）
     }
+    // 同一张新图像只提交一个完整报文；测量不受制导开关限制。
+    if (transmitter_ && enableSerial_) {
+        VisionPacket packet = make_vision_measurement(fused);
+        packet.session_id = guidanceSession_;
+        packet.seq = ++guidanceSeq_;
+        packet.frame_id = static_cast<uint32_t>(frameId_);
+        const auto received = !isVideoMode_ && timing.sample_known
+            ? std::chrono::milliseconds(srcMs) : tProc0.time_since_epoch();
+        packet.receive_time_ms = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(received).count());
+        packet.time_source = timing.sample_known ? (isVideoMode_ ? 2 : 1) : 0;
+        if (timing.sample_known) {
+            packet.sample_time_ms = static_cast<uint64_t>(srcMs);
+            packet.status |= VS_SAMPLE_TIME;
+        }
+        if (isVideoMode_) packet.status |= VS_VIDEO;
+        if (referenceResetPending_) packet.status |= VS_REFERENCE_RESET;
+        if (filterConfig_.pid.enabled) packet.status |= VS_GUIDANCE_ENABLED;
+        if (pidOut.enabled && guidanceEngaged_ && pidOut.valid) {
+            packet.status |= VS_COMMAND;
+            packet.roll_deg = static_cast<float>(pidOut.roll_deg);
+            packet.pitch_deg = static_cast<float>(pidOut.pitch_deg);
+            packet.yaw_rate_dps = static_cast<float>(pidOut.yaw_rate_dps);
+            if (pidOut.predicted) packet.status |= VS_COMMAND_PREDICTED;
+            if (pidOut.fading) packet.status |= VS_FADING;
+        }
+        packet.tags_detected = static_cast<uint16_t>(std::clamp(nd,0,65535));
+        packet.tags_inliers = static_cast<uint16_t>(std::clamp(fused.tag_count,0,65535));
+        for (const auto& tp: poses) if (std::isfinite(tp.rpe))
+            packet.max_rpe_px = std::max(packet.max_rpe_px, static_cast<float>(tp.rpe));
+        packet.total_area_px = static_cast<float>(fused.total_area);
+        packet.area_score = static_cast<float>(100.0 * fused.total_area / filterConfig_.ref_area);
+        packet.reject_code = static_cast<uint8_t>(fl.reject_code);
+        sanitize_vision_packet(packet);
+        transmitter_->sendPacket(packet);
+        referenceResetPending_ = false;
+        fl.send_seq = packet.seq;
+        fl.send_guidance = (packet.status & VS_COMMAND) != 0;
+        fl.send_guidance_cmd = cv::Vec3d(packet.roll_deg,packet.pitch_deg,packet.yaw_rate_dps);
+        fl.send_flags = (packet.status & VS_COMMAND ? 1 : 0)
+            | (packet.status & VS_COMMAND_PREDICTED ? 2 : 0) | (packet.status & VS_FADING ? 4 : 0);
+        fl.packet_submitted = true;
+        fl.packet_status = packet.status;
+        fl.sample_time_ms = packet.sample_time_ms;
+        fl.receive_time_ms = packet.receive_time_ms;
+    }
     fl.pid_target = cv::Vec3d(pidOut.roll_deg, pidOut.pitch_deg, pidOut.yaw_rate_dps);
-    // 指令帧串口写结果（按 seq 关联、异步延后）：只消费一次，避免旧结果逐帧重记。
+    // 完整报文写入结果（按 seq 关联、异步延后）：只消费一次，避免旧结果逐帧重记。
     if (transmitter_) {
         uint16_t wseq = 0; int wok = -1;
         if (transmitter_->takeLastWriteResult(wseq, wok)) { fl.tx_seq = (int)wseq; fl.tx_ok = wok; }
@@ -1046,13 +1007,7 @@ DetectionSnapshot DetectionWorker::buildSnapshot(
 void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
 {
     const bool wasGuidanceEnabled = filterConfig_.pid.enabled;
-    const bool current_v2 = filterConfig_.guidance_v2_enabled;
-    const bool current_v3 = filterConfig_.guidance_v3_enabled;
     filterConfig_ = fc;
-    if (running_) { // 报文版本只在下一次检测启动切换，避免运行中降级或日志域变化
-        filterConfig_.guidance_v2_enabled = current_v2;
-        filterConfig_.guidance_v3_enabled = current_v3;
-    }
     if (fusionPipeline_) {
         fusionPipeline_->updateConfig(fc);
     }
@@ -1061,26 +1016,20 @@ void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
     // 关闭前的陈旧指令角当回中起点。
     if (!fc.pid.enabled) {
         if (wasGuidanceEnabled && transmitter_) {
-            transmitter_->discardTarget();
-            // 更高序号的不可用通知请求飞控交回控制；若丢包，旧目标仍由 TTL 兜底。
-            AttitudeTarget stopTarget;
-            stopTarget.session_id = guidanceSession_;
-            stopTarget.seq = ++guidanceSeq_;
-            stopTarget.timestamp_ms = static_cast<uint32_t>(
+            transmitter_->discardPacket();
+            VisionPacket notification;
+            notification.session_id = guidanceSession_;
+            notification.seq = ++guidanceSeq_;
+            notification.status |= VS_STATUS_ONLY;
+            notification.receive_time_ms = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - t0_).count());
-            stopTarget.usable = false;
-            transmitter_->sendTarget(stopTarget);
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            transmitter_->sendPacket(notification);
         }
         pidGuidance_.reset();
         guidanceEngaged_ = false;
-        lastTarget_ = AttitudeTarget{};
     }
-    // 定点量测同理：关掉即视为退出介入，重新打开时不拿关闭前的陈旧量测当起点。
-    if (!fc.pose_feedback_enabled) {
-        poseEngaged_ = false;
-        lastPose_ = PoseFeedback{};
-    }
+
 }
 
 // ─── Cleanup ───────────────────────────────────────────────────────
@@ -1177,7 +1126,7 @@ void DetectionWorker::applyLinkState(DetectionStatus& s)
         s.serialRetrying = false;
         s.serialPort = transmitter_->connectedPort();
         if (s.serialPort.empty()) s.serialPort = serialPort_;
-        // 实测下行帧率（transmitter 每秒结算；两帧都开时 ≈ 2× 视觉帧率）。
+        // 完整报文实测写入帧率，由 transmitter 每秒结算。
         // 不再用「1000/20 = 50Hz」那个名义节拍 —— 它量的是轮询次数，不是发帧数。
         s.txHz = (int)(transmitter_->measuredFrameHz() + 0.5);
         return;

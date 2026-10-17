@@ -7,23 +7,19 @@
 using namespace std;
 using namespace std::chrono;
 
-void FixedRateTransmitter::sendTarget(const AttitudeTarget& target)
+void FixedRateTransmitter::sendPacket(const VisionPacket& packet)
 {
     lock_guard<mutex> lk(mtx_);
-    latest_ = target;
+    latest_ = packet;
+    if (packet.status & VS_REFERENCE_RESET) {
+        ++reference_epoch_;
+        reference_reset_pending_ = true;
+    }
     has_data_ = true;
-    t_latched_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    t_latched_ms_ = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-void FixedRateTransmitter::sendPose(const PoseFeedback& pose)
-{
-    lock_guard<mutex> lk(mtx_);
-    pose_ = pose;
-    has_pose_ = true;
-}
-
-void FixedRateTransmitter::discardTarget()
+void FixedRateTransmitter::discardPacket()
 {
     // 与真正写入串行，既撤销队列，也使已取走但尚在等待 I/O 锁的快照失效。
     lock_guard<mutex> io(io_mtx_);
@@ -41,50 +37,30 @@ void FixedRateTransmitter::loop()
         this_thread::sleep_for(milliseconds(tx_ms_));
         if (!running_.load(memory_order_acquire)) break;
 
-        AttitudeTarget t;  bool freshT;
-        PoseFeedback   p;  bool freshP;
+        VisionPacket packet;
+        bool fresh;
         int64_t generated_ms;
         uint64_t generation;
+        uint64_t reference_epoch;
         {
             lock_guard<mutex> lk(mtx_);
-            t = latest_;  freshT = has_data_;  has_data_ = false;
+            packet = latest_; fresh = has_data_; has_data_ = false;
             generated_ms = t_latched_ms_;
             generation = target_generation_;
-            p = pose_;    freshP = has_pose_;  has_pose_ = false;
+            reference_epoch = reference_epoch_;
+            if (reference_reset_pending_ && !(packet.status & VS_STATUS_ONLY))
+                packet.status |= VS_REFERENCE_RESET;
         }
-
-        // 超龄指令帧不发（发送线程被串口写阻塞/抢占时锁存帧会滞留 → 飞控按过期位姿
-        // 执行）。判龄与"剩余 TTL"写在 tryWriteFrame 里：按生成时刻算，超龄则丢指令帧，
-        // 但同一 tick 的 0x03 量测帧独立照发。
-
-        // 本 tick 要发的帧拼进一个缓冲区、一次写：省一次 sl_.write，且让串口
-        // 监视面板的「最近一帧 hex」能同时看到两帧（tryWriteFrame 每调一次就整体
-        // 替换 last_tx_hex_，分两次写会让先发的那帧被覆盖掉）。FC 侧按 0xAA55
-        // 同步头逐帧扫描，粘包无影响。
-        // 两路各自独立判 fresh：某帧没新数据就不发，故同一 tick 可能只发其中一帧。
-        uint8_t buf[GUIDANCE_V3_FRAME_LEN + POSE_FEEDBACK_FRAME_LEN];
-        int n = 0;
-        int target_len = 0;
-        if (freshT) {
-            // v2: seq/时间戳随该指令一起发出。发送线程**不重发**（只在有新提交时才发），
-            // seq 每条新指令 +1。
-            if (use_v3_.load(std::memory_order_relaxed)) {
-                pack_target_frame_v3(buf + n, t); n += GUIDANCE_V3_FRAME_LEN;
-            } else if (use_v2_.load(std::memory_order_relaxed)) {
-                pack_target_frame_v2(buf + n, t); n += GUIDANCE_V2_FRAME_LEN;
-            } else {
-                pack_target_frame(buf + n, t);    n += GUIDANCE_FRAME_LEN;
+        if (fresh) {
+            const bool ok = tryWritePacket(packet, generated_ms, generation);
+            if (ok) {
+                ++framesInWindow_;
+                if ((packet.status & VS_REFERENCE_RESET) && !(packet.status & VS_STATUS_ONLY)) {
+                    lock_guard<mutex> lk(mtx_);
+                    if (reference_epoch_ == reference_epoch) reference_reset_pending_ = false;
+                }
             }
-            target_len = n;
-        }
-        if (freshP) { pack_pose_frame(buf + n, p);   n += POSE_FEEDBACK_FRAME_LEN; }
-        if (n > 0) {
-            bool target_written = false;
-            const bool ok = tryWriteFrame(buf, n, generated_ms, target_len, generation, target_written);
-            if (ok) framesInWindow_ += (target_written ? 1 : 0) + (freshP ? 1 : 0);
-            // 记录本次**指令帧**写的 seq 与结果（供日志按 seq 关联"是否真写成功"）。
-            // 本 tick 没有指令帧（只发了 0x03）→ 不覆盖上次的指令写结果。
-            if (freshT) last_write_pack_.store(((uint32_t)t.seq << 1) | (target_written ? 1u : 0u));
+            last_write_pack_.store((uint32_t(packet.seq) << 1) | (ok ? 1u : 0u));
         }
 
         // 每秒结算实测下行帧率（帧/秒）。一阶平滑：1s 窗口的原始计数会随视觉
@@ -151,7 +127,7 @@ void FixedRateTransmitter::stop()
     if (thr_.joinable()) thr_.join();
     lock_guard<mutex> lk(mtx_);
     has_data_ = false;
-    has_pose_ = false;
+    reference_reset_pending_ = false;
     frame_hz_.store(0.0);
 }
 
@@ -201,52 +177,28 @@ bool FixedRateTransmitter::isConnected() const
     return serial_ok_.load();
 }
 
-bool FixedRateTransmitter::tryWriteFrame(const uint8_t* data, int len,
-                                        int64_t generated_ms, int target_len,
-                                        uint64_t generation, bool& target_written)
+bool FixedRateTransmitter::tryWritePacket(VisionPacket packet, int64_t generated_ms,
+                                         uint64_t generation)
 {
     lock_guard<mutex> lk(io_mtx_);
-    target_written = false;
     if (!running_.load(memory_order_acquire)) return false;
-    bool stale_target = false;
-    int write_budget_ms = 200;
-    uint8_t wire[GUIDANCE_V3_FRAME_LEN + POSE_FEEDBACK_FRAME_LEN];
-    if (len <= 0 || len > static_cast<int>(sizeof(wire))) return false;
-    std::memcpy(wire, data, len);
-    if (target_len > 0) {
-        bool cancelled;
-        {
-            lock_guard<mutex> lk(mtx_);
-            cancelled = generation != target_generation_;
-        }
-        const int64_t now_ms = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-        const uint16_t ttl = remaining_command_ttl(generated_ms, now_ms);
-        if (ttl == 0 || cancelled) {
-            // 超龄：丢指令帧，但同 tick 的 0x03 仍发。周期性告警（每 128 条）便于发现
-            // "发送线程被长期阻塞"这类病态。
-            if (!cancelled && (++skipped_stale_ % 128u) == 1u)
-                cerr << "[TX] 指令帧超龄未发（生成→发送已超 " << GUIDANCE_TTL_MS
-                     << " ms），累计 " << skipped_stale_ << " 条" << endl;
-            stale_target = true;
-            len -= target_len;
-            if (len <= 0) return false;
-            std::memmove(wire, wire + target_len, len); // 0x03 独立，仍可发送
-        } else if (wire[2] == GUIDANCE_V2_MSG_ID || wire[2] == GUIDANCE_V3_MSG_ID) {
-            write_budget_ms = ttl;
-            // 把**剩余 TTL**（按生成时刻算，已扣掉排队与 I/O 等待）写进帧并重算 CRC，
-            // 使飞控的超时窗口与"生成后多久"对齐，而非"接收后多久"。
-            const int ttl_offset = wire[2] == GUIDANCE_V3_MSG_ID ? 18 : 10;
-            write_le<uint16_t>(wire + ttl_offset, ttl);
-            write_le<uint16_t>(wire + target_len - 2, crc16_ccitt(wire + 2, target_len - 4));
-        }
+    {
+        lock_guard<mutex> dataLock(mtx_);
+        if (generation != target_generation_) return false;
     }
-    data = wire;
-    if (!sl_.isOpen() || len <= 0) {
-        serial_ok_ = false;
-        return false;
-    }
+    const int64_t now_ms = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    const uint16_t ttl = remaining_command_ttl(generated_ms, now_ms);
+    if (ttl == 0) { ++skipped_stale_; return false; }
+    packet.ttl_ms = ttl;
+    packet.age_ms = (packet.receive_time_ms == 0 || packet.receive_time_ms > uint64_t(now_ms)) ? UINT32_MAX
+        : uint32_t(std::min<uint64_t>(UINT32_MAX, uint64_t(now_ms)-packet.receive_time_ms));
+    uint8_t wire[VISION_FRAME_LEN];
+    pack_vision_frame(wire, packet);
+    const auto* data = wire;
+    const int len = VISION_FRAME_LEN;
+    if (!sl_.isOpen()) { serial_ok_ = false; return false; }
+    const int write_budget_ms = ttl;
     if (sl_.write(data, len, write_budget_ms)) {
-        target_written = target_len > 0 && !stale_target;
         write_fail_count_ = 0;
         serial_ok_ = true;
         {

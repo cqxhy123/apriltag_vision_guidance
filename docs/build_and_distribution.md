@@ -19,12 +19,12 @@ cmake -S . -B build_qt -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<Qt>/msvc2
 cmake --build build_qt --config Release
 ```
 
-程序位于 `build_qt/Release/apriltag_vision_guidance.exe`。构建会复制 `config/`；运行时还需要 Qt/OpenCV/AprilTag 动态库及 Qt 插件。需要反复构建时，可在本机创建不入库的 `CMakeUserPresets.json`，继承仓库中的 Windows preset，并填写依赖路径。
+程序位于 `build_qt/Release/apriltag_vision_guidance.exe`。构建会复制 `config/`；运行时还需要 Qt/OpenCV 动态库及 Qt 插件。AprilTag3 若采用动态链接，也需提供对应 DLL。需要反复构建时，可在本机创建不入库的 `CMakeUserPresets.json`，继承仓库中的 Windows preset，并填写依赖路径。
 
 ## 测试
 
 ```text
-cmake --build build_qt --config Release --target agv_core_tests
+cmake --build build_qt --config Release --target agv_core_tests agv_serial_tests
 ctest --test-dir build_qt -C Release --output-on-failure
 ```
 

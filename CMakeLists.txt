@@ -120,6 +120,7 @@ include(GNUInstallDirs)
 install(TARGETS apriltag_vision_guidance RUNTIME DESTINATION .)
 install(FILES README.md DESTINATION .)
 install(DIRECTORY docs/ DESTINATION docs)
+install(FILES scripts/decode_vision.py DESTINATION scripts)
 
 # Deploy Qt / OpenCV / VC++ runtime DLLs at install time.
 install_windows_runtime(apriltag_vision_guidance)

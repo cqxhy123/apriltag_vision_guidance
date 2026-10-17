@@ -137,7 +137,7 @@ signals:
     void statusChanged(const DetectionStatus& status);
     void errorOccurred(const QString& message);
     // Serial monitor traffic (follow-detection mode): hex of the last TX
-    // MSG_GUIDANCE_TARGET frame + raw RX bytes accumulated since the previous emit.
+    // complete visual packet + raw RX bytes accumulated since the previous emit.
     void serialTraffic(const QString& txHex, const QString& rxText);
 
 private:
@@ -203,9 +203,9 @@ private:
 
     // ── 视觉制导（roll/pitch 目标角 + yaw 目标角速度下行）──
     PidGuidance pidGuidance_;
-    AttitudeTarget lastTarget_;            // 最近一次下发的三轴制导目标
     uint64_t guidanceSession_ = 0;
-    uint16_t guidanceSeq_ = 0;             // v2 指令序号：每条新指令 +1
+    uint16_t guidanceSeq_ = 0;             // 统一报文序号：每次提交 +1
+    bool lastSourceTimeKnown_ = false;     // 差分的两端都必须有可靠源时间
     int64_t lastSrcMs_ = -1;               // 上一帧的**源时间**(ms)：相机=采集时刻、
                                            // 视频=POS_MSEC。用于按真实帧间隔算 dt
                                            // （比"检测结束时刻"更接近曝光）。-1=尚无。
@@ -215,13 +215,7 @@ private:
     // 「权威指令：回水平」，而实际什么都不知道。
     bool guidanceEngaged_ = false;
 
-    // ── 定点量测下行（MSG_POSE_FEEDBACK）──
-    // 与制导完全独立：这里 PC 是传感器，位置环由飞控自己闭。
-    // lastPose_ 保留最近一帧的**原始**数值与时间戳：视觉丢失时以 valid=0 重发
-    // 它，飞控由此得知「航向/位置最后一次可信是 T 时刻的什么值」，比静默断流
-    // 更有信息量。时间戳不刷新 —— 那正是量测年龄的来源。
-    PoseFeedback lastPose_;
-    bool poseEngaged_ = false;   // 首次锁定前不发量测帧（同 guidanceEngaged_ 的道理）
+    bool referenceResetPending_ = true; // 首帧及视频回绕后的时序重置标志
 
     // ── Thread safety ──
     std::atomic<bool> running_{false};

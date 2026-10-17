@@ -33,7 +33,7 @@ const char* frame_csv_header() {
            "vel_cam_x,vel_cam_y,vel_cam_z,vel_body_x,vel_body_y,vel_body_z,vel_clamped,"
            "pid_enabled,pid_roll_deg,pid_pitch_deg,pid_yaw_rate_dps,"
            "send_guidance,send_roll_deg,send_pitch_deg,send_yaw_rate_dps,send_flags,send_seq,"
-           "send_pose,send_pose_flags,tx_seq,tx_ok,guidance_session";
+           "tx_seq,tx_ok,guidance_session,packet_submitted,packet_status,sample_time_ms,receive_time_ms";
 }
 
 const char* tag_csv_header() {
@@ -101,11 +101,13 @@ string format_frame_row(const FrameLog& f) {
     c.push_back(numI(f.send_flags));
     c.push_back(numI(f.send_seq));
 
-    c.push_back(f.send_pose ? "1" : "0");
-    c.push_back(numI(f.send_pose_flags));
     c.push_back(numI(f.tx_seq));
     c.push_back(numI(f.tx_ok));
     c.push_back(std::to_string(f.guidance_session));
+    c.push_back(f.packet_submitted ? "1" : "0");
+    c.push_back(std::to_string(f.packet_status));
+    c.push_back(std::to_string(f.sample_time_ms));
+    c.push_back(std::to_string(f.receive_time_ms));
     return join(c);
 }
 

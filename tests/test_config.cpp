@@ -107,8 +107,6 @@ TEST(read_filter_config_all_keys)
     CHECK(!fc.joint_pnp_enabled);
     CHECK_NEAR(fc.joint_solve_eps_px, 0.7, 1e-9);
     CHECK_NEAR(fc.r_jump_max_deg, 40.0, 1e-9);
-    CHECK(!fc.guidance_v2_enabled);
-    CHECK(!fc.guidance_v3_enabled);
 
     removeTempFile(path);
 }
@@ -210,32 +208,12 @@ TEST(read_filter_config_ignores_removed_deadband_key)
     removeTempFile(path);
 }
 
-// pose_feedback_enabled 与 pid_enabled 是两件独立的事（量测 vs 指令），
-// 解析必须互不串扰。
-TEST(read_filter_config_pose_feedback_independent_of_pid)
+TEST(read_filter_config_ignores_retired_transport_keys)
 {
-    std::string path = writeTempFile("filter_pose.txt",
-        "pose_feedback_enabled = 1\n"
-        "pid_enabled = 0\n");
+    const auto path = writeTempFile("filter_transport.txt",
+        "pose_feedback_enabled = 1\nguidance_v2_enabled = 0\nguidance_v3_enabled = 0\npid_enabled = 0\n");
     FilterConfig fc;
-    CHECK(read_filter_config(path, fc));
-    CHECK(fc.pose_feedback_enabled);
-    CHECK(fc.pid.enabled == false);
-
-    std::string path2 = writeTempFile("filter_pose2.txt",
-        "pose_feedback_enabled = 0\n"
-        "pid_enabled = 1\n");
-    FilterConfig fc2;
-    CHECK(read_filter_config(path2, fc2));
-    CHECK(fc2.pose_feedback_enabled == false);
-    CHECK(fc2.pid.enabled);
-
+    CHECK(read_filter_config(path,fc));
+    CHECK(!fc.pid.enabled);
     removeTempFile(path);
-    removeTempFile(path2);
-}
-
-TEST(read_filter_config_pose_feedback_defaults_off)
-{
-    FilterConfig fc;
-    CHECK(fc.pose_feedback_enabled == false);   // types.h 默认关闭，安全侧
 }

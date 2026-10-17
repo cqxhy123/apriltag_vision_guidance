@@ -275,12 +275,13 @@ FusedPose EwmaFilter::apply(const FusedPose& cur, double dt_s)
     Mat tf = (Mat_<double>(3,1) << t_sm[0], t_sm[1], t_sm[2]);
     FusedPose out;
     out.T_pltf_in_cam = build_4x4_transform(Rf, tf);
-    out.distance = t_sm[2]; // perpendicular wall distance
+    out.distance = t_sm[2]; // 板中心沿相机光轴的深度，不是到板面的垂直距离
     out.total_area = cur.total_area;
     out.tag_count = cur.tag_count;
     out.valid = true;
     out.predicted = false;
     out.vel_board_mps = vel_board_sm;
+    out.velocity_valid = true;
     // 滤波前位姿（本轮真实量测）与被 MAD 剔除的标签，供逐帧日志记录。
     out.raw_t = t_cur;
     out.raw_q = q_cur;

@@ -29,9 +29,11 @@ Windows x64 / C++20 / Qt 6.8.2 Widgets、OpenGLWidgets / OpenCV ≥ 4.5 / AprilT
 
 ## 通信与数据
 
-当前 GUI 固定 V3 / 115200 8N1，只发送制导目标，不发 0x03 位姿量测；核心保留兼容协议用于测试。PC 不发送油门或模式。见[坐标说明](docs/coordinate_and_pipeline.md)与[V3 接口](docs/guidance_v3.md)。
+串口固定 115200 8N1，只发送类型 0x06、108 字节的完整视觉数据报文：真实位置/姿态、速度估计、制导目标、时间和质量状态。关闭制导仍发送测量，分量有效位独立；核心不提供格式选择。PC 不发送油门或模式。见[测量说明](docs/visual_measurements.md)与[串口协议](docs/serial_protocol.md)。
 
 发送线程 50 Hz 轮询，只发新提交；载荷和提交时刻一起快照，获得 I/O 锁后扣除 TTL，默认预算 200 ms。关闭制导撤销旧目标并发不可用通知；停止和重新启动不能重发旧指令。串口写有总超时，接收非阻塞；状态快照锁与 I/O 锁分开。GUI 原始 RX 不解析飞控状态或应答。
+
+重置标记由发送器保留到图像报文成功写入，快照覆盖、写失败与状态通知不能消费标记。源时间异常时清除样本时间有效位并重建速度差分基准。
 
 资源用 resolvePath（exe 优先、CWD 后备）。标定和日志用 resolveRuntimePath（只在 exe 旁）；不要把标定加入 post-build 拷贝。制导会话位于 Qt AppLocalDataLocation，文件锁保护递增并同步保存。见[保存位置](docs/data_and_logs.md)。
 

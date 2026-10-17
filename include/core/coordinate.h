@@ -20,10 +20,10 @@
 // └─────────────────┘     └──────────────────┘     └─────────────────┘
 //
 //         solvePnP                       axis remap
-//   T_pltf_in_cam (4×4)            (cam Z,Y,X) → (body X,Y,Z)
+//   T_pltf_in_cam (4×4)            (cam Z,X,Y) → (body X,Y,Z)
 //   platform ──────────→ camera ───────────────────────→ body FRD
 //
-// Camera mounting assumption (walls in front, camera on aircraft bottom):
+// Camera mounting assumption (board in front):
 //   Camera points forward, mounted upright.
 //   body_forward = cam_forward, body_right = cam_right, body_down = cam_down.
 //   i.e. body (X,Y,Z) = camera (Z, X, Y).
@@ -49,13 +49,13 @@ inline cv::Vec3d camera_to_body_frd(const cv::Vec3d& cam)
 // 输入 R_pltf_in_cam（T_pltf_in_cam 的旋转部分，板系→相机系）。
 // 取相机前向轴 (0,0,1) 变换回板系：n = Rᵀ·(0,0,1)，再由 n 求航向。
 // 板系 X=右、Y=上、Z=垂直板面指向相机（见 config/tag_config.txt）。
-//   机头正对板心 ⇒ n = (0, 0, −1) ⇒ yaw = 0
+//   机头沿板面法向朝板 ⇒ n = (0, 0, −1) ⇒ yaw = 0（不要求位于板中心线上）
 //   机头偏向板系 +X（从相机侧的"右"）⇒ n[0] > 0 ⇒ yaw > 0
 //
 // 为什么不用 rotationMatrixToEulerAngles 的第三个角：那是 ZYX 分解中绕**相机 Z**
 // 的转角，而相机 Z = 前向（光学轴）—— 绕它转是**横滚**，不是偏航。相机系与机体
-// FRD 的轴对应是 相机X=机体Y、相机Y=机体Z、相机Z=机体X，故相机系 ZYX 的三个角
-// 依次是 俯仰/偏航/横滚；第三个角喂进偏航通道是错的。
+// FRD 的轴对应是 相机X=机体Y、相机Y=机体Z、相机Z=机体X。这只说明单轴转动的
+// 对应；一般三维欧拉角不能直接换名/换序，必须先转换完整旋转矩阵。
 //
 // 只用机头指向、不含绕机头自转，这正是航向角该有的性质。
 inline double board_relative_yaw_deg(const cv::Mat& R_pltf_in_cam)

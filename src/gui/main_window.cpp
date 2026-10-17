@@ -1031,7 +1031,7 @@ bool MainWindow::saveSettings()
     s.setValue("pidYawKd",     workFilter_.pid.yaw.kd);
     s.setValue("pidYawLim",    workFilter_.pid.yaw.out_limit);
 
-    // 当前软硬件组合固定使用 V3；v5 没有 MSG_POSE_FEEDBACK 消费方。
+    // 固定完整视觉报文，清理退役的格式选择设置。
     // 删除旧版本可选项，避免隐藏设置继续影响后台。
     s.remove("poseFeedbackEnabled");
     s.remove("guidanceV2Enabled");
@@ -1119,9 +1119,6 @@ void MainWindow::loadSettings()
     workFilter_.pid.yaw.ki = 0.0; // 当前无偏航积分整定流程
     workFilter_.pid.yaw.kd = 0.0; // 当前融合不提供角速度，D 项没有有效输入
 
-    workFilter_.pose_feedback_enabled = false;
-    workFilter_.guidance_v2_enabled = true;
-    workFilter_.guidance_v3_enabled = true;
 
     // Menu toggles must reflect the restored state (fixes stale checkmarks)
     if (csvToggleAction_)    csvToggleAction_->setChecked(enableCsv_);

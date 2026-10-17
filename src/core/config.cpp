@@ -111,9 +111,6 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
         else if (key == "joint_pnp_enabled")  fc.joint_pnp_enabled = (v != 0.0);
         else if (key == "joint_solve_eps_px") fc.joint_solve_eps_px = v;
         else if (key == "r_jump_max_deg")     fc.r_jump_max_deg = v;
-        else if (key == "pose_feedback_enabled") fc.pose_feedback_enabled = (v != 0.0);
-        else if (key == "guidance_v3_enabled")   fc.guidance_v3_enabled = (v != 0.0);
-        else if (key == "guidance_v2_enabled")   fc.guidance_v2_enabled = (v != 0.0);
         else if (key == "pid_enabled")   fc.pid.enabled  = (v != 0.0);
         else if (key == "pid_standoff_m")fc.pid.standoff_m = v;
         else if (key == "pid_fade_deg_per_s") fc.pid.fade_deg_per_s = v;
@@ -158,9 +155,6 @@ bool read_filter_config(const string& filepath, FilterConfig& fc)
          << ", yaw(kp=" << fc.pid.yaw.kp << " ki=" << fc.pid.yaw.ki
          << " kd=" << fc.pid.yaw.kd << " lim=" << fc.pid.yaw.out_limit << "deg/s)"
      << endl;
-    cout << "[CONFIG] PoseFeedback(定点量测帧): "
-         << (fc.pose_feedback_enabled ? "on" : "off") << endl;
-    cout << "[CONFIG] 指令帧版本: " << (fc.guidance_v3_enabled ? "v3(0x05,持久会话)" : (fc.guidance_v2_enabled ? "v2(0x04,序号+时间戳)" : "v1(0x02)"))
-         << endl;
+    cout << "[CONFIG] 串口输出：完整视觉数据报文" << endl;
     return true;
 }

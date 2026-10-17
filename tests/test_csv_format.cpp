@@ -27,7 +27,7 @@ TEST(csv_header_matches_row_width)
 {
     CHECK(split(frame_csv_header()).size() == split(format_frame_row(FrameLog{})).size());
     CHECK(split(tag_csv_header()).size()   == split(format_tag_row(TagLog{})).size());
-    CHECK(split(frame_csv_header()).size() == 55u);
+    CHECK(split(frame_csv_header()).size() == 57u);
     CHECK(split(tag_csv_header()).size()   == 21u);
 }
 
@@ -47,10 +47,12 @@ TEST(csv_frame_row_values)
     f.pid_enabled = true; f.pid_target = {5, 6, 7};
     f.send_guidance = true; f.send_guidance_cmd = {5, 6, 7}; f.send_flags = 5;
     f.send_seq = 42; f.guidance_session = 1234567890123ULL;
-    f.send_pose = false; f.send_pose_flags = 0; f.tx_seq = 41; f.tx_ok = 1;
+    f.tx_seq = 41; f.tx_ok = 1;
+    f.packet_submitted=true;f.packet_status=0xC187;
+    f.sample_time_ms=1234567890123ULL;f.receive_time_ms=1234567890124ULL;
 
     auto c = split(format_frame_row(f));
-    CHECK(c.size() == 55u);
+    CHECK(c.size() == 57u);
     CHECK(c[0] == "12345");
     CHECK(c[1] == "7");
     CHECK(c[3] == "1");    // pose_ok
@@ -66,10 +68,11 @@ TEST(csv_frame_row_values)
     CHECK(c[44] == "1");   // send_guidance
     CHECK(c[48] == "5");   // send_flags (bit0 usable + bit2 fading)
     CHECK(c[49] == "42");  // send_seq
-    CHECK(c[50] == "0");   // send_pose
-    CHECK(c[52] == "41");  // tx_seq
-    CHECK(c[53] == "1");
-    CHECK(c[54] == "1234567890123");   // guidance_session
+    CHECK(c[50] == "41");  // tx_seq
+    CHECK(c[51] == "1");
+    CHECK(c[52] == "1234567890123");   // guidance_session
+    CHECK(c[53]=="1" && c[54]=="49543");
+    CHECK(c[55]=="1234567890123" && c[56]=="1234567890124");
     for (const auto& v : c) CHECK(!v.empty());
 }
 
@@ -79,7 +82,7 @@ TEST(csv_frame_row_blanks_when_no_pose)
     FrameLog f;
     f.timestamp_ms = 1; f.frame_id = 1; f.reject_code = 1;   // REJ_NO_DETECTIONS
     auto c = split(format_frame_row(f));
-    CHECK(c.size() == 55u);
+    CHECK(c.size() == 57u);
     for (int i = 14; i <= 32; i++) CHECK(c[i].empty());
     CHECK(!c[33].empty());   // vel_cam_x 仍有值（0.000000）
     CHECK(c[8] == "1");      // reject_code
