@@ -87,8 +87,7 @@ int FixedRateTransmitter::readIncoming()
     {
         lock_guard<mutex> lk(io_mtx_);
         n = sl_.receive(buf, (int)sizeof(buf));
-        // 设备被拔/失效（receive 已把句柄关掉）→ 立刻把链路判死。否则在「两个下行
-        // 开关都没开、不发帧」时没有任何写失败来暴露掉线，界面会一直显示「已连接」。
+        // 设备被拔/失效（receive 已把句柄关掉）→ 立刻把链路判死。否则在没有新图像、无下行流量时没有任何写失败来暴露掉线，界面会一直显示「已连接」。
         // 判死后由 worker 的 applyLinkState 走掉线分支 → 2s 自动重连。
         if (n == 0 && sl_.last_error == "device_lost")
             serial_ok_ = false;

@@ -208,6 +208,8 @@ struct FrameLog {
     bool packet_submitted = false;
     uint16_t packet_status = 0;
     uint64_t sample_time_ms = 0, receive_time_ms = 0;
+    double max_rpe_px = -1, area_score = 0;
+    uint8_t time_source = 0; // 仅CSV详细诊断：0未知，1PC取帧，2视频PTS
 
     uint64_t  guidance_session = 0; // 检测会话号，全部报文共享
 };

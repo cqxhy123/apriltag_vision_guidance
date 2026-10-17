@@ -10,40 +10,37 @@ import json
 from pathlib import Path
 import struct
 
-FRAME_LEN = 108
-HEADER = bytes.fromhex('AA 55 06 66')
-STATUS_NAMES = (
-    'position_valid', 'attitude_valid', 'velocity_valid', 'predicted',
-    'reacquiring', 'position_rejected', 'pose_quality_rejected',
-    'guidance_enabled', 'command_valid', 'command_predicted', 'command_fading',
-    'temporal_reset', 'video', 'status_only', 'default_mount', 'sample_time_valid',
-)
+FRAME_LEN = 80
+HEADER = bytes.fromhex('AA 55 07 4A')
+STATUS_NAMES = {
+    0: 'position_valid', 1: 'attitude_valid', 2: 'velocity_valid', 3: 'predicted',
+    8: 'command_valid', 11: 'temporal_reset', 12: 'video', 13: 'status_only', 15: 'sample_time_valid',
+}
 
 def decode_frame(frame):
     """Validate one complete frame; return fields without deciding data adoption."""
     if len(frame) != FRAME_LEN or frame[:4] != HEADER:
         raise ValueError('Unexpected visual packet header or length')
-    if binascii.crc_hqx(frame[2:106], 0xFFFF) != struct.unpack_from('<H', frame, 106)[0]:
+    if binascii.crc_hqx(frame[2:78], 0xFFFF) != struct.unpack_from('<H', frame, 78)[0]:
         raise ValueError('CRC mismatch')
     def read(fmt, offset):
         result = struct.unpack_from('<' + fmt, frame, offset)
         return result[0] if len(result) == 1 else list(result)
-    status = read('H', 36)
+    status = read('H', 26)
+    age, rpe = read('H', 22), read('H', 76)
+    clock = 'unknown' if not status & (1 << 15) else ('video_pts' if status & (1 << 12) else 'pc_receive_monotonic')
     return {
-        'session': read('Q', 4), 'seq': read('H', 12),
-        'sample_time_ms': read('Q', 14), 'receive_time_ms': read('Q', 22),
-        'age_ms': read('I', 30), 'ttl_ms': read('H', 34), 'status': status,
-        'flags': {name: bool(status & (1 << bit)) for bit, name in enumerate(STATUS_NAMES)},
-        'position_frd_m': read('3f', 38), 'attitude_WB_wxyz': read('4f', 50),
-        'velocity_W_mps': read('3f', 66),
-        'roll_target_deg': read('h', 78) / 100,
-        'pitch_target_deg': read('h', 80) / 100,
-        'yaw_rate_target_dps': read('h', 82) / 100,
-        'tags_detected': read('H', 84), 'tags_inliers': read('H', 86),
-        'max_rpe_px': read('f', 88), 'total_area_px': read('f', 92),
-        'area_score': read('f', 96), 'reject_code': read('B', 100),
-        'time_source': read('B', 101), 'frame_id': read('I', 102),
+        'session': read('Q', 4), 'seq': read('H', 12), 'sample_time_ms': read('Q', 14),
+        'age_ms': None if age == 0xFFFF else age, 'ttl_ms': read('H', 24), 'status': status,
+        'flags': {name: bool(status & (1 << bit)) for bit, name in STATUS_NAMES.items()},
+        'sample_clock': clock,
+        'position_frd_m': read('3f', 28), 'attitude_WB_wxyz': read('4f', 40),
+        'velocity_W_mps': read('3f', 56),
+        'roll_target_deg': read('h', 68) / 100, 'pitch_target_deg': read('h', 70) / 100,
+        'yaw_rate_target_dps': read('h', 72) / 100,
+        'tags_inliers': read('H', 74), 'max_rpe_px': None if rpe == 0xFFFF else rpe / 100,
     }
+
 
 class PacketDecoder:
     """Incremental scanner: tolerates split/concatenated frames and corrupt bytes."""

@@ -13,6 +13,8 @@ std::vector<uint8_t> writtenBytes;
 std::deque<uint8_t> incoming;
 bool readFails = false;
 bool openFails = false;
+bool enumerationFails = false;
+std::string enumeratedPorts = std::string("COM7\0", 5);
 std::string openedDevice;
 int writeLimit = 1000, writeDelayMs = 0, failWriteAfter = -1, writeCalls = 0, purges = 0;
 int failures = 0, checks = 0;
@@ -71,9 +73,11 @@ BOOL fakePurgeComm(HANDLE, DWORD flags) {
     return TRUE;
 }
 DWORD fakeQueryDosDeviceA(LPCSTR, LPSTR buf, DWORD size) {
-    static const char ports[] = "COM7\0";
-    if (size < sizeof(ports)) return 0;
-    memcpy(buf, ports, sizeof(ports)); return sizeof(ports);
+    if (enumerationFails) { SetLastError(ERROR_ACCESS_DENIED); return 0; }
+    if (size <= enumeratedPorts.size()) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+    memcpy(buf, enumeratedPorts.data(), enumeratedPorts.size());
+    buf[enumeratedPorts.size()] = '\0';
+    return static_cast<DWORD>(enumeratedPorts.size() + 1);
 }
 void resetFake() {
     std::lock_guard<std::mutex> lock(fakeMutex);
@@ -117,6 +121,18 @@ template<class F> bool waitFor(F pred, int ms = 600) {
 #include "../src/core/transmit_thread.cpp"
 
 int main() {
+    enumerationFails = true;
+    check(list_serial_ports().empty(), "enumeration failure does not invent ports");
+    enumerationFails = false;
+    enumeratedPorts.clear();
+    for (const char* name : {"COM999999999999999999999", "COM10", "COM2", "COM0003", "COMX"}) {
+        enumeratedPorts += name; enumeratedPorts.push_back('\0');
+    }
+    check(list_serial_ports() == std::vector<std::string>{"COM2", "COM0003", "COM10", "COM999999999999999999999"},
+          "port sorting handles large numeric names without exceptions");
+    enumeratedPorts = std::string(20000, 'X') + '\0' + std::string("COM7\0", 5);
+    check(list_serial_ports() == std::vector<std::string>{"COM7"}, "enumeration grows buffer when needed");
+    enumeratedPorts = std::string("COM7\0", 5);
     uint8_t data[256]; for (int i = 0; i < 256; ++i) data[i] = static_cast<uint8_t>(i);
     SerialLink sl;
     check(sl.open("COM7", 115200), "open serial");
@@ -173,8 +189,8 @@ int main() {
         tx.stop();
         check(byteCount() == VISION_FRAME_LEN &&
               writtenBytes[12] == 2 && writtenBytes[13] == 0 &&
-              crc16_ccitt(writtenBytes.data() + 2, 104) ==
-                  (uint16_t)(writtenBytes[106] | writtenBytes[107] << 8), "visual packet seq and rewritten TTL CRC valid");
+              crc16_ccitt(writtenBytes.data() + 2, VISION_FRAME_LEN-4) ==
+                  (uint16_t)(writtenBytes[VISION_FRAME_LEN-2] | writtenBytes[VISION_FRAME_LEN-1] << 8), "visual packet seq and rewritten TTL CRC valid");
     }
     resetFake();
     {
@@ -228,14 +244,14 @@ int main() {
         pack_vision_frame(expected, target);
         bool payloadOk = byteCount() == VISION_FRAME_LEN;
         for (int i = 0; payloadOk && i < VISION_FRAME_LEN - 2; ++i) {
-            if ((i < 30 || i > 35)) payloadOk = writtenBytes[i] == expected[i]; // TTL 为实时剩余预算。
+            if ((i < 22 || i > 25)) payloadOk = writtenBytes[i] == expected[i]; // TTL 为实时剩余预算。
         }
         check(payloadOk, "reconnected visual packet payload preserves session, sequence, axes and flags without duplicates");
         if (byteCount() == VISION_FRAME_LEN) {
-            const uint16_t ttl = static_cast<uint16_t>(writtenBytes[34] | writtenBytes[35] << 8);
+            const uint16_t ttl = static_cast<uint16_t>(writtenBytes[24] | writtenBytes[25] << 8);
             check(ttl > 0 && ttl <= GUIDANCE_TTL_MS &&
-                  crc16_ccitt(writtenBytes.data() + 2, 104) ==
-                      static_cast<uint16_t>(writtenBytes[106] | writtenBytes[107] << 8),
+                  crc16_ccitt(writtenBytes.data() + 2, VISION_FRAME_LEN-4) ==
+                      static_cast<uint16_t>(writtenBytes[VISION_FRAME_LEN-2] | writtenBytes[VISION_FRAME_LEN-1] << 8),
                   "reconnected frame has valid remaining TTL and CRC");
         } else check(false, "reconnected frame is complete");
         check(all.size() == 256 && memcmp(all.data(), data, 256) == 0,
@@ -266,8 +282,8 @@ int main() {
         check(waitFor([]{return byteCount()==VISION_FRAME_LEN;}),"measurement sent with guidance disabled");
         std::this_thread::sleep_for(std::chrono::milliseconds(40));tx.stop();
         if (byteCount()==VISION_FRAME_LEN) {
-            const auto flags=uint16_t(writtenBytes[36]|writtenBytes[37]<<8);
-            uint32_t age=0;std::memcpy(&age,writtenBytes.data()+30,4);
+            const auto flags=uint16_t(writtenBytes[26]|writtenBytes[27]<<8);
+            uint16_t age=0;std::memcpy(&age,writtenBytes.data()+22,2);
             check((flags&VS_POSITION) && (flags&VS_ATTITUDE) && !(flags&VS_COMMAND),
                   "complete packet keeps measurement valid without command authority");
             check(age<200,"one sample is not repeated and age is refreshed");
@@ -288,8 +304,8 @@ int main() {
         tx.stop();
         uint16_t first=0,second=0;
         if(byteCount()==2*VISION_FRAME_LEN) {
-            std::memcpy(&first,writtenBytes.data()+36,2);
-            std::memcpy(&second,writtenBytes.data()+VISION_FRAME_LEN+36,2);
+            std::memcpy(&first,writtenBytes.data()+26,2);
+            std::memcpy(&second,writtenBytes.data()+VISION_FRAME_LEN+26,2);
         }
         check((first&VS_REFERENCE_RESET)&&!(second&VS_REFERENCE_RESET),
               "reset survives coalescing and clears only after successful write");
@@ -309,7 +325,7 @@ int main() {
         check(waitFor([&]{return tx.takeLastWriteResult(seq,ok)&&seq==3&&ok==1;}),"image writes after status notification");
         tx.stop();
         uint16_t flags=0;
-        if(byteCount()==2*VISION_FRAME_LEN)std::memcpy(&flags,writtenBytes.data()+VISION_FRAME_LEN+36,2);
+        if(byteCount()==2*VISION_FRAME_LEN)std::memcpy(&flags,writtenBytes.data()+VISION_FRAME_LEN+26,2);
         check(flags&VS_REFERENCE_RESET,"failed write and status-only notification do not consume reset");
     }
     resetFake();
@@ -327,8 +343,8 @@ int main() {
         tx.stop();
         uint16_t second=0,third=0;
         if(byteCount()==3*VISION_FRAME_LEN) {
-            std::memcpy(&second,writtenBytes.data()+VISION_FRAME_LEN+36,2);
-            std::memcpy(&third,writtenBytes.data()+2*VISION_FRAME_LEN+36,2);
+            std::memcpy(&second,writtenBytes.data()+VISION_FRAME_LEN+26,2);
+            std::memcpy(&third,writtenBytes.data()+2*VISION_FRAME_LEN+26,2);
         }
         check((second&VS_REFERENCE_RESET)&&!(third&VS_REFERENCE_RESET),
               "old successful write cannot clear a newer reset event");

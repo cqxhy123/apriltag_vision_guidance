@@ -33,7 +33,7 @@ const char* frame_csv_header() {
            "vel_cam_x,vel_cam_y,vel_cam_z,vel_body_x,vel_body_y,vel_body_z,vel_clamped,"
            "pid_enabled,pid_roll_deg,pid_pitch_deg,pid_yaw_rate_dps,"
            "send_guidance,send_roll_deg,send_pitch_deg,send_yaw_rate_dps,send_flags,send_seq,"
-           "tx_seq,tx_ok,guidance_session,packet_submitted,packet_status,sample_time_ms,receive_time_ms";
+           "tx_seq,tx_ok,guidance_session,packet_submitted,packet_status,sample_time_ms,receive_time_ms,max_rpe_px,area_score,time_source";
 }
 
 const char* tag_csv_header() {
@@ -42,10 +42,10 @@ const char* tag_csv_header() {
            "tvec_x,tvec_y,tvec_z,q_w,q_x,q_y,q_z";
 }
 
-// 列序必须与 frame_csv_header() 一致（共 55 列）。
+// 列序必须与 frame_csv_header() 一致（共 60 列）。
 string format_frame_row(const FrameLog& f) {
     vector<string> c;
-    c.reserve(54);
+    c.reserve(60);
     c.push_back(numI(f.timestamp_ms));
     c.push_back(numI(f.frame_id));
     c.push_back(num(f.dt_ms));
@@ -108,6 +108,9 @@ string format_frame_row(const FrameLog& f) {
     c.push_back(std::to_string(f.packet_status));
     c.push_back(std::to_string(f.sample_time_ms));
     c.push_back(std::to_string(f.receive_time_ms));
+    c.push_back(num(f.max_rpe_px));
+    c.push_back(num(f.area_score));
+    c.push_back(std::to_string(f.time_source));
     return join(c);
 }
 
@@ -165,9 +168,12 @@ void CsvLogger::writer_loop() {
 }
 
 bool CsvLogger::open(const std::string& path, const std::string& header) {
+    // 重开前结束旧写线程；写盘失败留下的队列不能串入下一次检测日志。
+    close();
+    fs_.clear();
     failed_.store(false, std::memory_order_release);
     fs_.open(path);
-    if (!fs_.is_open()) return false;
+    if (!fs_.is_open()) { failed_.store(true, std::memory_order_release); return false; }
     if (!header.empty()) fs_ << header << '\n';
     if (!fs_.good()) { failed_.store(true, std::memory_order_release); fs_.close(); return false; }
     running_ = true;
@@ -197,6 +203,10 @@ void CsvLogger::close() {
     cv_.notify_all();
     if (writer_thr_.joinable()) writer_thr_.join();
     if (fs_.is_open()) fs_.close();
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        pending_.clear();
+    }
     failed_.store(false, std::memory_order_release);
 }
 

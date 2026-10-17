@@ -28,44 +28,57 @@ TEST(source_time_rejects_invalid_and_stalled_values) {
 }
 TEST(vision_packet_layout_and_crc) {
     VisionPacket p;
-    p.session_id=0x0102030405060708ULL; p.seq=65535;
-    p.sample_time_ms=0x1112131415161718ULL; p.receive_time_ms=12345678;
+    p.session_id=0x0102030405060708ULL;p.seq=65535;p.sample_time_ms=0x1112131415161718ULL;
     p.age_ms=17;p.ttl_ms=83;p.status|=VS_POSITION|VS_ATTITUDE|VS_VELOCITY|VS_GUIDANCE_ENABLED|VS_COMMAND;
-    p.position[0]=3; p.position[1]=-0.25f;p.velocity[2]=0.5f;
-    p.roll_deg=-1.25f;p.pitch_deg=2.5f;p.yaw_rate_dps=-7.5f;
-    p.tags_detected=300;p.tags_inliers=7;p.max_rpe_px=0.75f;p.total_area_px=3000;p.area_score=50;
-    p.reject_code=2;p.time_source=1;p.frame_id=123;
-    uint8_t b[VISION_FRAME_LEN]; pack_vision_frame(b,p);
-    CHECK(VISION_FRAME_LEN==108 && b[0]==0xAA && b[1]==0x55 && b[2]==0x06 && b[3]==102);
+    p.position[0]=3;p.position[1]=-0.25f;p.velocity[2]=0.5f;
+    p.roll_deg=-1.25f;p.pitch_deg=2.5f;p.yaw_rate_dps=-7.5f;p.tags_inliers=7;p.max_rpe_px=0.75f;
+    uint8_t b[VISION_FRAME_LEN];pack_vision_frame(b,p);
+    CHECK(VISION_FRAME_LEN==80 && b[0]==0xAA && b[1]==0x55 && b[2]==0x07 && b[3]==74);
     CHECK(b[4]==8 && b[11]==1 && rd<uint16_t>(b,12)==65535);
-    CHECK(rd<uint64_t>(b,14)==p.sample_time_ms && rd<uint64_t>(b,22)==p.receive_time_ms);
-    CHECK(rd<uint32_t>(b,30)==17 && rd<uint16_t>(b,34)==83);
-    CHECK(rd<uint16_t>(b,36)==p.status);
-    CHECK(rd<float>(b,38)==3 && rd<float>(b,42)==-0.25f && rd<float>(b,74)==0.5f);
-    CHECK(rd<int16_t>(b,78)==-125 && rd<int16_t>(b,80)==250 && rd<int16_t>(b,82)==-750);
-    CHECK(rd<uint16_t>(b,84)==300 && rd<uint16_t>(b,86)==7 && rd<float>(b,88)==0.75f);
-    CHECK(b[100]==2 && b[101]==1 && rd<uint32_t>(b,102)==123);
-    CHECK(rd<uint16_t>(b,106)==crc16_ccitt(b+2,104));
-    b[66]^=1; CHECK(rd<uint16_t>(b,106)!=crc16_ccitt(b+2,104));
+    CHECK(rd<uint64_t>(b,14)==p.sample_time_ms);
+    CHECK(rd<uint16_t>(b,22)==17 && rd<uint16_t>(b,24)==83);
+    CHECK(rd<uint16_t>(b,26)==(p.status & VISION_WIRE_STATUS_MASK));
+    CHECK(rd<float>(b,28)==3 && rd<float>(b,32)==-0.25f && rd<float>(b,64)==0.5f);
+    CHECK(rd<int16_t>(b,68)==-125 && rd<int16_t>(b,70)==250 && rd<int16_t>(b,72)==-750);
+    CHECK(rd<uint16_t>(b,74)==7 && rd<uint16_t>(b,76)==75);
+    CHECK(rd<uint16_t>(b,78)==crc16_ccitt(b+2,76));
+    b[56]^=1;CHECK(rd<uint16_t>(b,78)!=crc16_ccitt(b+2,76));
+}
+TEST(vision_packet_quantized_quality_unknowns_and_age) {
+    VisionPacket p;uint8_t b[VISION_FRAME_LEN];
+    pack_vision_frame(b,p);CHECK(rd<uint16_t>(b,76)==UINT16_MAX);
+    p.max_rpe_px=0.125f;p.age_ms=65534;pack_vision_frame(b,p);
+    CHECK(rd<uint16_t>(b,76)==13 && rd<uint16_t>(b,22)==65534);
+    p.max_rpe_px=1000;p.age_ms=UINT32_MAX;pack_vision_frame(b,p);
+    CHECK(rd<uint16_t>(b,76)==UINT16_MAX && rd<uint16_t>(b,22)==UINT16_MAX);
+    p.max_rpe_px=std::numeric_limits<float>::quiet_NaN();p.age_ms=65535;pack_vision_frame(b,p);
+    CHECK(rd<uint16_t>(b,76)==UINT16_MAX && rd<uint16_t>(b,22)==UINT16_MAX);
+    p.max_rpe_px=655.34f;pack_vision_frame(b,p);CHECK(rd<uint16_t>(b,76)==65534);
+}
+TEST(vision_packet_keeps_diagnostics_off_wire) {
+    VisionPacket p;p.status|=VS_GUIDANCE_ENABLED|VS_COMMAND|VS_REACQUIRING|VS_COMMAND_PREDICTED|VS_FADING;
+    uint8_t b[VISION_FRAME_LEN];pack_vision_frame(b,p);
+    CHECK(rd<uint16_t>(b,26)==VS_COMMAND);
+    CHECK(p.status & VS_REACQUIRING); // 原始诊断仍可写入CSV
 }
 TEST(vision_packet_nonfinite_clears_only_affected_validity) {
     VisionPacket p;
     p.status|=VS_POSITION|VS_ATTITUDE|VS_VELOCITY|VS_GUIDANCE_ENABLED|VS_COMMAND;
     p.position[1]=std::numeric_limits<float>::infinity();p.roll_deg=std::numeric_limits<float>::quiet_NaN();
     uint8_t b[VISION_FRAME_LEN]; pack_vision_frame(b,p);
-    const auto flags=rd<uint16_t>(b,36);
+    const auto flags=rd<uint16_t>(b,26);
     CHECK(!(flags&VS_POSITION) && !(flags&VS_COMMAND));
     CHECK((flags&VS_ATTITUDE) && (flags&VS_VELOCITY));
-    CHECK(rd<float>(b,42)==0 && rd<int16_t>(b,78)==0);
+    CHECK(rd<float>(b,32)==0 && rd<int16_t>(b,68)==0);
 }
 TEST(vision_packet_invalid_quaternion_and_quantization) {
     VisionPacket p;p.status|=VS_ATTITUDE|VS_COMMAND|VS_GUIDANCE_ENABLED;
     for(float& v:p.attitude)v=0;
     p.roll_deg=std::numeric_limits<float>::max();p.pitch_deg=-p.roll_deg;
     uint8_t b[VISION_FRAME_LEN];pack_vision_frame(b,p);
-    CHECK(!(rd<uint16_t>(b,36)&VS_ATTITUDE));CHECK(rd<float>(b,50)==1);
-    CHECK(rd<int16_t>(b,78)==32767 && rd<int16_t>(b,80)==-32768);
-    p.attitude[0]=2;pack_vision_frame(b,p);CHECK(rd<float>(b,50)==1);
+    CHECK(!(rd<uint16_t>(b,26)&VS_ATTITUDE));CHECK(rd<float>(b,40)==1);
+    CHECK(rd<int16_t>(b,68)==32767 && rd<int16_t>(b,70)==-32768);
+    p.attitude[0]=2;pack_vision_frame(b,p);CHECK(rd<float>(b,40)==1);
 }
 TEST(vision_packet_prediction_is_not_measurement_but_may_have_command) {
     for(auto reason:{VS_PREDICTED,VS_GATED,VS_QUALITY_REJECT,VS_STATUS_ONLY}) {
@@ -121,13 +134,11 @@ TEST(vision_velocity_initialization_and_reacquisition) {
 }
 
 TEST(vision_packet_independent_golden_vector) {
-    VisionPacket p;p.session_id=1;p.seq=1;p.sample_time_ms=p.receive_time_ms=1000;
+    VisionPacket p;p.session_id=1;p.seq=1;p.sample_time_ms=1000;
     p.age_ms=10;p.ttl_ms=190;p.status=0xC187;
     p.position[0]=3;p.position[1]=0.2f;p.position[2]=0.1f;
-    p.roll_deg=1;p.pitch_deg=-2;p.yaw_rate_dps=3;
-    p.tags_detected=4;p.tags_inliers=3;p.max_rpe_px=0.5f;p.total_area_px=3000;p.area_score=50;
-    p.time_source=1;p.frame_id=42;
-    const char* golden="AA55066601000000000000000100E803000000000000E8030000000000000A000000BE0087C100004040CDCC4C3ECDCCCC3D0000803F000000000000000000000000000000000000000000000000640038FF2C01040003000000003F00803B450000484200012A000000DF6A";
+    p.roll_deg=1;p.pitch_deg=-2;p.yaw_rate_dps=3;p.tags_inliers=3;p.max_rpe_px=0.5f;
+    const char* golden="AA55074A01000000000000000100E8030000000000000A00BE00078100004040CDCC4C3ECDCCCC3D0000803F000000000000000000000000000000000000000000000000640038FF2C01030032009408";
     uint8_t wire[VISION_FRAME_LEN];pack_vision_frame(wire,p);
     auto digit=[](char c){return c<='9'?c-'0':c-'A'+10;};
     for(int i=0;i<VISION_FRAME_LEN;++i)

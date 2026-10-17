@@ -8,8 +8,8 @@
 
 // 唯一对外串口格式：完整定义见 docs/serial_protocol.md。
 inline constexpr uint16_t FRAME_SYNC = 0x55AA;
-inline constexpr uint8_t VISION_MSG_ID = 0x06;
-inline constexpr int VISION_FRAME_LEN = 108;
+inline constexpr uint8_t VISION_MSG_ID = 0x07;
+inline constexpr int VISION_FRAME_LEN = 80;
 inline constexpr uint8_t VISION_PAYLOAD_LEN = VISION_FRAME_LEN - 6;
 inline constexpr uint16_t GUIDANCE_TTL_MS = 200;
 
@@ -23,11 +23,14 @@ enum VisionStatus : uint16_t {
     VS_STATUS_ONLY = 1u << 13, VS_DEFAULT_MOUNT = 1u << 14,
     VS_SAMPLE_TIME = 1u << 15
 };
+// 线上只保留采用数据所需的状态；其余状态继续写入CSV诊断列。
+inline constexpr uint16_t VISION_WIRE_STATUS_MASK = VS_POSITION | VS_ATTITUDE | VS_VELOCITY
+    | VS_PREDICTED | VS_COMMAND | VS_REFERENCE_RESET | VS_VIDEO | VS_STATUS_ONLY | VS_SAMPLE_TIME;
 struct VisionPacket {
     uint64_t session_id = 0;
     uint16_t seq = 0;
     uint64_t sample_time_ms = 0; // 相机=PC收帧steady_clock；视频=文件PTS
-    uint64_t receive_time_ms = 0; // PC收帧steady_clock，非曝光时刻
+    uint64_t receive_time_ms = 0; // 仅本机用于计算age，不在线上传输
     uint32_t age_ms = 0;          // 收帧到写入前的已知年龄，不含未知图传延迟
     uint16_t ttl_ms = GUIDANCE_TTL_MS;
     uint16_t status = VS_DEFAULT_MOUNT;
@@ -35,10 +38,8 @@ struct VisionPacket {
     float attitude[4] = {1,0,0,0}; // 机体B→固定板面参考W，Hamilton wxyz
     float velocity[3] = {};       // 相机光心相对固定板的速度，W系，m/s；平滑估计
     float roll_deg = 0, pitch_deg = 0, yaw_rate_dps = 0;
-    uint16_t tags_detected = 0, tags_inliers = 0;
-    float max_rpe_px = 0, total_area_px = 0, area_score = 0;
-    uint8_t reject_code = 0, time_source = 0; // 0未知，1PC收帧，2视频PTS
-    uint32_t frame_id = 0;
+    uint16_t tags_inliers = 0;
+    float max_rpe_px = -1; // 负数为未知；线上0.01px定点，FFFF为未知/超量程
 };
 inline uint16_t crc16_ccitt(const uint8_t* data, int len) {
     uint16_t crc = 0xFFFF;
@@ -78,23 +79,23 @@ inline void sanitize_vision_packet(VisionPacket& p) {
     if (!std::isfinite(p.roll_deg)||!std::isfinite(p.pitch_deg)||!std::isfinite(p.yaw_rate_dps)) {
         p.status &= ~VS_COMMAND; p.roll_deg=p.pitch_deg=p.yaw_rate_dps=0;
     }
-    auto nonnegative=[](float v){return std::isfinite(v)&&v>=0 ? v:0.0f;};
-    p.max_rpe_px=nonnegative(p.max_rpe_px); p.total_area_px=nonnegative(p.total_area_px);
-    p.area_score=std::min(100.0f,nonnegative(p.area_score));
+    if (!std::isfinite(p.max_rpe_px) || p.max_rpe_px < 0) p.max_rpe_px = -1;
 }
 inline void pack_vision_frame(uint8_t* buf, VisionPacket p) {
     sanitize_vision_packet(p);
     auto angle=[](float v){return int16_t(std::lround(std::clamp(double(v)*100.0,-32768.0,32767.0)));};
+    const double rpe_scaled = std::round(double(p.max_rpe_px) * 100.0);
+    const uint16_t rpe = rpe_scaled >= 0 && rpe_scaled <= 65534
+        ? static_cast<uint16_t>(rpe_scaled) : UINT16_MAX;
+    const uint16_t age = p.age_ms < UINT16_MAX ? static_cast<uint16_t>(p.age_ms) : UINT16_MAX;
     write_le(buf,FRAME_SYNC); buf[2]=VISION_MSG_ID; buf[3]=VISION_PAYLOAD_LEN;
-    write_le(buf+4,p.session_id); write_le(buf+12,p.seq);
-    write_le(buf+14,p.sample_time_ms); write_le(buf+22,p.receive_time_ms);
-    write_le(buf+30,p.age_ms); write_le(buf+34,p.ttl_ms); write_le(buf+36,p.status);
-    for(int i=0;i<3;++i) write_float_le(buf+38+4*i,p.position[i]);
-    for(int i=0;i<4;++i) write_float_le(buf+50+4*i,p.attitude[i]);
-    for(int i=0;i<3;++i) write_float_le(buf+66+4*i,p.velocity[i]);
-    write_le(buf+78,angle(p.roll_deg)); write_le(buf+80,angle(p.pitch_deg)); write_le(buf+82,angle(p.yaw_rate_dps));
-    write_le(buf+84,p.tags_detected); write_le(buf+86,p.tags_inliers);
-    write_float_le(buf+88,p.max_rpe_px); write_float_le(buf+92,p.total_area_px); write_float_le(buf+96,p.area_score);
-    buf[100]=p.reject_code; buf[101]=p.time_source; write_le(buf+102,p.frame_id);
-    write_le(buf+106,crc16_ccitt(buf+2,104));
+    write_le(buf+4,p.session_id); write_le(buf+12,p.seq); write_le(buf+14,p.sample_time_ms);
+    write_le(buf+22,age); write_le(buf+24,p.ttl_ms);
+    write_le<uint16_t>(buf+26,p.status & VISION_WIRE_STATUS_MASK);
+    for(int i=0;i<3;++i) write_float_le(buf+28+4*i,p.position[i]);
+    for(int i=0;i<4;++i) write_float_le(buf+40+4*i,p.attitude[i]);
+    for(int i=0;i<3;++i) write_float_le(buf+56+4*i,p.velocity[i]);
+    write_le(buf+68,angle(p.roll_deg)); write_le(buf+70,angle(p.pitch_deg)); write_le(buf+72,angle(p.yaw_rate_dps));
+    write_le(buf+74,p.tags_inliers); write_le(buf+76,rpe);
+    write_le(buf+78,crc16_ccitt(buf+2,76));
 }

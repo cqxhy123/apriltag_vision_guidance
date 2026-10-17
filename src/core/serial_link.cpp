@@ -148,22 +148,25 @@ void SerialLink::close() {
 #include <algorithm>
 #include <cctype>
 #include <string>
-#include <algorithm>
-
 std::vector<std::string> list_serial_ports() {
     // Enumerate existing COM ports via QueryDosDevice instead of blindly
     // probing COM3–COM8 with blocking CreateFileA (which hangs ~200ms per
     // non-existent port).  Only genuine system COM ports are returned.
     std::vector<std::string> candidates;
 
-    // Fallback list for systems where QueryDosDevice is unreliable
-    const char* fallback[] = {"COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8"};
-
-    char devs[16384];
-    DWORD len = QueryDosDeviceA(nullptr, devs, (DWORD)sizeof(devs));
-    if (len > 0 && len < sizeof(devs)) {
+    // 设备多时扩容；枚举失败返回空，不能把猜测的 COM1..8 显示为已检测设备。
+    std::vector<char> devs(16384);
+    DWORD len = 0;
+    for (;;) {
+        len = QueryDosDeviceA(nullptr, devs.data(), static_cast<DWORD>(devs.size()));
+        if (len > 0) break;
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || devs.size() >= 1024 * 1024)
+            return candidates;
+        devs.resize(devs.size() * 2);
+    }
+    if (len <= devs.size()) {
         // devs is a double-null-terminated list of device names
-        const char* p = devs;
+        const char* p = devs.data();
         while (*p) {
             std::string name(p);
             p += name.size() + 1;
@@ -181,13 +184,15 @@ std::vector<std::string> list_serial_ports() {
         // Sort numerically: COM3 < COM4 < COM10 < COM11
         std::sort(candidates.begin(), candidates.end(),
             [](const std::string& a, const std::string& b) {
-                int na = std::stoi(a.substr(3));
-                int nb = std::stoi(b.substr(3));
-                return na < nb;
+                // 按十进制数字比较，无整数转换溢出；兼容带前导零的名称。
+                auto digits = [](const std::string& s) {
+                    const auto first = s.find_first_not_of('0', 3);
+                    return first == std::string::npos ? std::string("0") : s.substr(first);
+                };
+                const auto na = digits(a), nb = digits(b);
+                if (na.size() != nb.size()) return na.size() < nb.size();
+                return na != nb ? na < nb : a < b;
             });
-    } else {
-        // QueryDosDevice failed — fall back to static list
-        for (const char* p : fallback) candidates.push_back(p);
     }
     return candidates;
 }

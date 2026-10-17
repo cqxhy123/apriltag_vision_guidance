@@ -453,7 +453,7 @@ void MainWindow::setupMenus()
     // ── 设置菜单 ────────────────────────────────────────────────────
     QMenu* settingsMenu = menuBar()->addMenu("设置(&S)");
 
-    csvToggleAction_ = settingsMenu->addAction("CSV 日志");
+    csvToggleAction_ = settingsMenu->addAction("CSV 日志（下次开始生效）");
     csvToggleAction_->setCheckable(true);
     csvToggleAction_->setChecked(enableCsv_);
     connect(csvToggleAction_, &QAction::toggled, this, [this](bool on) {
@@ -468,7 +468,7 @@ void MainWindow::setupMenus()
 }
 
 // 调试「参数」页内嵌应用：把页面控件值写入工作参数。
-// 空闲：全量生效并推 worker；运行中：滤波/检测只读，仅 PID 可改，点「应用」
+// 空闲：全量生效并推 worker；运行中：滤波/检测只读，制导和速度平滑可改，点「应用」
 // 把 PID 热更进 worker（检测参数仍下次开始生效）。
 void MainWindow::applySettingsValues()
 {
@@ -488,7 +488,7 @@ void MainWindow::applySettingsValues()
         statusHintLabel_->setText(lastState_ != DetectionStatus::Idle
             ? "✓ 已应用并保存：制导与速度平滑参数立即生效"
             : (enableSerial_
-                ? "✓ 参数已应用并保存；飞控下行将在下次开始检测时启用，请核对端口与 AUX1 授权"
+                ? "✓ 参数已应用并保存；飞控下行将在下次开始检测时启用，请核对端口与接收端控制授权"
                 : "✓ 参数已应用并保存；飞控下行未启用"));
     if (!saved && statusHintLabel_)
         statusHintLabel_->setText("参数已应用，但保存失败；重启后可能无法恢复，请检查本机设置写入权限");
@@ -780,7 +780,7 @@ void MainWindow::onStatusChanged(const DetectionStatus& status)
         updateSysBarLive(true);
         if (settingsWiz_) settingsWiz_->setDetecting(true);
         if (statusHintLabel_)
-            statusHintLabel_->setText("检测运行中：滤波/检测参数只读 · PID 可改，点「应用」即时热更");
+            statusHintLabel_->setText("检测运行中：制导与速度平滑可改，点「应用」生效；其他参数锁定");
     }
     lastState_ = status.state;
 
@@ -864,7 +864,7 @@ void MainWindow::renderSerialState(const DetectionStatus& status)
         txt = QString("串口 %1 已连接")
                   .arg(QString::fromStdString(status.serialPort));
         if (!workFilter_.pid.enabled)
-            txt += " · PID 未启用(无下行)";
+            txt += " · 制导未启用（仍发送测量）";
         sysSerialLabel_->setToolTip(ui_tooltips::text("serial_connected").arg(
             QString::fromStdString(status.serialPort)));
         tier = "Ok";

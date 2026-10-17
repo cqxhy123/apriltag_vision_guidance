@@ -235,7 +235,7 @@ void DetectionWorker::start(const DetectionConfig& config)
     lastSrcMs_ = -1;
     lastSourceTimeKnown_ = false;
     lastDisplayMs_ = -(int64_t)kDisplayMinIntervalMs;   // 首帧立即显示，不等限流窗口
-    guidanceEngaged_ = false;         // 首次锁定前不发目标帧
+    guidanceEngaged_ = false;         // 首次满足条件前目标无效
 
     // Open capture
     if (isVideoMode_) {
@@ -468,7 +468,7 @@ void DetectionWorker::resetTemporalState()
 {
     if (fusionPipeline_) fusionPipeline_->reset();   // 清滤波（位置/速度/丢失/准入/外推）
     pidGuidance_.reset();                            // 清 PID 积分与输出
-    guidanceEngaged_ = false;                        // 回到"首次锁定前不发帧"
+    guidanceEngaged_ = false;                        // 回到"首次满足条件前目标无效"
     // 视频回绕只重置视觉时序；检测会话内的报文序号保持连续。
     referenceResetPending_ = true;
     lastSrcMs_       = -1;
@@ -788,17 +788,21 @@ void DetectionWorker::processNextFrame()
     } else {
         fl.reject_code = REJ_NONE;      // 量测可用（若在重捕准入，见 reacquiring 列）
     }
+    // 详细质量与收帧诊断始终记录到CSV，不依赖串口开关。
+    for (const auto& tp: poses) if (std::isfinite(tp.rpe)) fl.max_rpe_px = std::max(fl.max_rpe_px, tp.rpe);
+    fl.area_score = std::clamp(100.0 * fused.total_area / filterConfig_.ref_area, 0.0, 100.0);
+    fl.time_source = timing.sample_known ? (isVideoMode_ ? 2 : 1) : 0;
+    fl.sample_time_ms = timing.sample_known ? static_cast<uint64_t>(srcMs) : 0;
+    const auto received = !isVideoMode_ && timing.sample_known
+        ? std::chrono::milliseconds(srcMs) : tProc0.time_since_epoch();
+    fl.receive_time_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(received).count());
     // 同一张新图像只提交一个完整报文；测量不受制导开关限制。
     if (transmitter_ && enableSerial_) {
         VisionPacket packet = make_vision_measurement(fused);
         packet.session_id = guidanceSession_;
         packet.seq = ++guidanceSeq_;
-        packet.frame_id = static_cast<uint32_t>(frameId_);
-        const auto received = !isVideoMode_ && timing.sample_known
-            ? std::chrono::milliseconds(srcMs) : tProc0.time_since_epoch();
-        packet.receive_time_ms = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(received).count());
-        packet.time_source = timing.sample_known ? (isVideoMode_ ? 2 : 1) : 0;
+        packet.receive_time_ms = fl.receive_time_ms;
         if (timing.sample_known) {
             packet.sample_time_ms = static_cast<uint64_t>(srcMs);
             packet.status |= VS_SAMPLE_TIME;
@@ -814,13 +818,8 @@ void DetectionWorker::processNextFrame()
             if (pidOut.predicted) packet.status |= VS_COMMAND_PREDICTED;
             if (pidOut.fading) packet.status |= VS_FADING;
         }
-        packet.tags_detected = static_cast<uint16_t>(std::clamp(nd,0,65535));
         packet.tags_inliers = static_cast<uint16_t>(std::clamp(fused.tag_count,0,65535));
-        for (const auto& tp: poses) if (std::isfinite(tp.rpe))
-            packet.max_rpe_px = std::max(packet.max_rpe_px, static_cast<float>(tp.rpe));
-        packet.total_area_px = static_cast<float>(fused.total_area);
-        packet.area_score = static_cast<float>(100.0 * fused.total_area / filterConfig_.ref_area);
-        packet.reject_code = static_cast<uint8_t>(fl.reject_code);
+        packet.max_rpe_px = static_cast<float>(fl.max_rpe_px);
         sanitize_vision_packet(packet);
         transmitter_->sendPacket(packet);
         referenceResetPending_ = false;
@@ -1012,7 +1011,7 @@ void DetectionWorker::updateFilterConfig(const FilterConfig& fc)
         fusionPipeline_->updateConfig(fc);
     }
     pidGuidance_.configure(fc.pid);   // PID 参数热更新（保留上次输出，不产生指令跳变）
-    // 关掉制导即视为退出介入：重新打开时回到"首次锁定前不发帧"，而不是拿
+    // 关掉制导即视为退出介入：重新打开时回到"首次满足条件前目标无效"，而不是拿
     // 关闭前的陈旧指令角当回中起点。
     if (!fc.pid.enabled) {
         if (wasGuidanceEnabled && transmitter_) {
